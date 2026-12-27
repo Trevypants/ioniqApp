@@ -184,8 +184,12 @@ Ignore rules inside `addons/` cover the usual ones. Commits use GitHub's no-repl
 
 ## Quality
 
-- Test first. The rules (press timing, choosing the phone, following progress, naming problems) are pure code with full
-  test coverage. D-Bus, HTTP, files, clock and pop-ups sit behind interfaces with fakes.
+- Test-driven: every line of code is written to make a failing test pass. (Owner's decision.)
+- 100 % test coverage of all Rust code and shell scripts, with nothing excluded. (Owner's decision.) No tool measures QML
+  coverage, so the page holds no rules and each of its states is tested by running the real page.
+- The rules (press timing, choosing the phone, following progress, naming problems) are pure code. Files, clock and
+  pop-ups sit behind interfaces with fakes. Bluetooth is tested against a real D-Bus daemon with a stand-in for the car's
+  service.
 - Strict types: enums for phone type, stage and problem. Clippy with warnings as errors.
 - No underscore bindings (`let _ =`, `use X as _`, `_name`), enforced by a lint.
 - Comments explain themselves without references to plans or tickets.
