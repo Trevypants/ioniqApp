@@ -1,0 +1,106 @@
+# Updates arrive as pull requests (addons/tools/updates.py). Each week: a new official addioCable, for our fork of it.
+# Each day: a new version of that fork, for the zip. The key belongs to a GitHub App of the owner: with GitHub's
+# standard token a pull request starts no checks, and workflow files cannot change.
+name: Updates
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+    - cron: "47 5 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "An official addioCable version, such as v1.2.104. Empty = the newest stable one"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: updates
+  cancel-in-progress: false
+
+jobs:
+  addiocable:
+    name: Official addioCable
+    if: github.repository == 'Trevypants/ioniqApp' && github.event.schedule != '47 5 * * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Key for both forks
+        id: key
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ vars.UPDATES_APP_ID }}
+          private-key: ${{ secrets.UPDATES_APP_KEY }}
+          owner: Trevypants
+          repositories: |
+            addioCable-HyundaiCarplay
+            ioniqApp
+          permission-contents: write # the branch
+          permission-workflows: write # an update may change workflow files
+          permission-pull-requests: write
+          permission-issues: write # a conflict becomes an issue
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: ours
+          persist-credentials: false
+
+      - name: Checkout our addioCable
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Trevypants/addioCable-HyundaiCarplay
+          ref: car
+          path: addiocable
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Offer the update
+        working-directory: addiocable
+        env:
+          GH_TOKEN: ${{ steps.key.outputs.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          python3 ../ours/addons/tools/updates.py addiocable "$VERSION" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  bundle:
+    name: The zip
+    if: github.repository == 'Trevypants/ioniqApp' && github.event.schedule != '17 5 * * 1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Key for this repository
+        id: key
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ vars.UPDATES_APP_ID }}
+          private-key: ${{ secrets.UPDATES_APP_KEY }}
+          owner: Trevypants
+          repositories: ioniqApp
+          permission-contents: write # the branch
+          permission-pull-requests: write
+          permission-issues: write # each pull request closes one
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Offer the update
+        env:
+          GH_TOKEN: ${{ steps.key.outputs.token }}
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          python3 addons/tools/updates.py bundle | tee -a "$GITHUB_STEP_SUMMARY"

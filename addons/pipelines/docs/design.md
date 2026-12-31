@@ -18,8 +18,8 @@ version with everything built when it is merged.
 | A pull request is opened | All tests of the changed project, the board's rules, our own checks, and the whole zip is built, to try before merging |
 | It is merged to `main` | A version number, a tag, the zip with checksums, and a release marked "not yet tried in the car" |
 | It worked in the car | One button, "Accept", makes that release the current one |
-| An original project has a new stable version | Once a week: a pull request with that update, checked like any other |
-| Our addioCable fork changes | A pull request here that moves the zip to that version |
+| addioCable has a new stable version | Once a week: a pull request with that update in our fork of it, checked like any other |
+| Our addioCable fork has a new version | Once a day: a pull request here that moves the zip to it, and to the IONIQ Tools it was released with |
 
 Deploying to the car is the updater (#16). It only offers accepted releases. Until it exists, the zip goes on a stick.
 
@@ -39,6 +39,8 @@ Deploying to the car is the updater (#16). It only offers accepted releases. Unt
 - **Tags start with `aio-v`,** because one that starts with `v` starts the original project's release.
 - **No budget to watch:** GitHub's own runners are free for public repositories.
 - **Weekly, not at each update:** the original projects had up to 22 stable releases in a day. (My call.)
+- **One update at a time, and each version once.** A closed pull request is a no to that version. (My call.)
+- **IONIQ Tools follows addioCable,** which names the version it was tested with. So the two always fit. (My call.)
 - **Updates from them are never merged by themselves.** The software runs with full rights in the car, so somebody reads
   them first. A conflict becomes a card on the board. (My call.)
 
