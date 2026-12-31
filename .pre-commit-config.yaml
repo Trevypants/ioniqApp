@@ -1,0 +1,36 @@
+# The checks of our own files. GitHub runs the same ones (.github/workflows/board.yml).
+default_install_hook_types: [pre-commit, commit-msg]
+default_stages: [pre-commit]
+
+repos:
+  - repo: local
+    hooks:
+      - id: board-message
+        name: commit names its issue
+        entry: python3 addons/tools/board.py message
+        language: system
+        stages: [commit-msg]
+
+      - id: release-title
+        name: commit title says what kind of change it is
+        entry: python3 addons/tools/release.py title
+        language: system
+        stages: [commit-msg]
+
+      - id: board-documents
+        name: designs and plans name their issue
+        entry: python3 addons/tools/board.py documents
+        language: system
+        files: ^addons/[^/]+/docs/
+        pass_filenames: false
+
+      - id: board-tests
+        name: tests of the board, the versions and the zip, 100% coverage
+        entry: >-
+          bash -c 'export PYTHONDONTWRITEBYTECODE=1 COVERAGE_FILE=addons/.coverage;
+          coverage run --branch --include="*/addons/tools/*.py" --omit="*/tests/*" -m pytest -q -p no:cacheprovider addons/tools/tests
+          && coverage report -m --fail-under=100'
+        language: python
+        additional_dependencies: [pytest==9.1.1, coverage==7.18.1]
+        files: ^(addons/tools/.*\.py|\.pre-commit-config\.yaml)$
+        pass_filenames: false

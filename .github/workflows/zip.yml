@@ -1,0 +1,227 @@
+# The one zip for the USB stick: addioCable, IONIQ Tools and our add-ons (addons/bundle.env says which).
+# A pull request builds it, to try before merging. A merge that changes something in it makes a release,
+# marked as not yet tried in the car. accept.yml takes that mark away.
+name: Zip
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# One release at a time. A pull request's older run is of no use any more.
+concurrency:
+  group: zip-${{ github.event.pull_request.number || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  version:
+    name: Version
+    if: github.repository == 'Trevypants/ioniqApp'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.next.outputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The version follows from the commits since the last tag.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: The next version
+        id: next
+        run: |
+          set -euo pipefail
+          tag=$(python3 addons/tools/release.py next)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Next version: ${tag:-none, nothing in the zip changed}" >> "$GITHUB_STEP_SUMMARY"
+          python3 addons/tools/release.py notes > notes.md
+
+      - name: Keep the notes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notes
+          path: notes.md
+          retention-days: 7
+
+  # The drivers for USB Wi-Fi sticks. addioCable's script builds them from pinned sources, on the same kind of
+  # computer as its own release, and checks them against its list. They are GPL: their source is released too.
+  drivers:
+    name: Drivers
+    needs: version
+    if: github.event_name == 'pull_request' || needs.version.outputs.tag != ''
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: ours
+          persist-credentials: false
+
+      - name: Read what the zip is built from
+        run: grep -E '^[A-Z_]+=[A-Za-z0-9._/-]+$' ours/addons/bundle.env >> "$GITHUB_ENV"
+
+      - name: Checkout addioCable
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.ADDIOCABLE_REPOSITORY }}
+          ref: refs/tags/${{ env.ADDIOCABLE_VERSION }}
+          path: addiocable
+          persist-credentials: false
+
+      - name: The version is the commit it should be
+        run: test "$(git -C addiocable rev-parse HEAD)" = "$ADDIOCABLE_COMMIT"
+
+      - name: Build the drivers
+        working-directory: addiocable
+        run: |
+          ./scripts/build-usb-wifi-drivers.sh dist/usb-wifi-drivers
+          ./scripts/package-usb-wifi.sh dist/wifi-check dist/usb-wifi-source.tar.gz
+
+      - name: Keep the drivers and their source
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: drivers
+          path: |
+            addiocable/dist/usb-wifi-drivers/drivers
+            addiocable/dist/usb-wifi-drivers/firmware
+            addiocable/dist/usb-wifi-source.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  build:
+    name: Build
+    needs: [version, drivers]
+    if: github.event_name == 'pull_request' || needs.version.outputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: ours
+          persist-credentials: false
+
+      - name: Read what the zip is built from
+        run: grep -E '^[A-Z_]+=[A-Za-z0-9._/-]+$' ours/addons/bundle.env >> "$GITHUB_ENV"
+
+      - name: Checkout addioCable
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.ADDIOCABLE_REPOSITORY }}
+          ref: refs/tags/${{ env.ADDIOCABLE_VERSION }}
+          path: addiocable
+          persist-credentials: false
+
+      - name: Checkout IONIQ Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.IONIQ_TOOLS_REPOSITORY }}
+          ref: refs/tags/${{ env.IONIQ_TOOLS_VERSION }}
+          path: ioniqtools
+          persist-credentials: false
+
+      - name: Each version is the commit it should be
+        run: |
+          test "$(git -C addiocable rev-parse HEAD)" = "$ADDIOCABLE_COMMIT"
+          test "$(git -C ioniqtools rev-parse HEAD)" = "$IONIQ_TOOLS_COMMIT"
+
+      - name: Fetch the drivers
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: drivers
+          path: addiocable/dist
+
+      - name: Install LLVM / binutils
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang llvm lld binutils xz-utils
+
+      - name: Install Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.14.0
+
+      - name: Install Rust (x86_64-unknown-linux-musl)
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: Tests of the program we changed
+        working-directory: addiocable
+        run: cargo test --locked --bins --manifest-path third_party/ioniq5-mods/iap2-bridge/Cargo.toml
+
+      - name: Build addioCable
+        working-directory: addiocable
+        run: |
+          ./build/iap2-bridge/build_iap2bt.sh
+          OUT=build/iap2-bridge/out/cpaac-sock ./scripts/build-socketonly-shim.sh
+          PUBLIC_RELEASE=1 CPINC=build/iap2-bridge/out/cpaac-sock/cpaac.inc ./build/iap2-bridge/make_bundle.sh
+
+      - name: Build IONIQ Tools
+        run: make -C ioniqtools release
+
+      - name: Make the zip
+        run: ./addiocable/scripts/make-aio.sh --ioniqapp-dir ioniqtools --zips-dir made
+
+      - name: Look into the zip
+        run: |
+          python3 ours/addons/tools/zip_check.py made/IONIQ-AIO-USB-Install.zip \
+            addiocable/third_party/ioniq5-mods/iap2-bridge/target/x86_64-unknown-linux-musl/release/iap2bt
+
+      - name: Name the files after our version
+        env:
+          VERSION: ${{ needs.version.outputs.tag || 'aio-test' }}
+        run: |
+          mkdir zips
+          for kind in Install Collect-Logs Uninstall; do
+            cp "made/IONIQ-AIO-USB-$kind.zip" "zips/$VERSION-USB-$kind.zip"
+          done
+          cp addiocable/dist/usb-wifi-source.tar.gz "zips/$VERSION-usb-wifi-source.tar.gz"
+          cd zips
+          sha256sum ./*.zip ./*.tar.gz | sed 's|\./||' > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Keep the zips
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zips
+          path: zips/
+          retention-days: 14
+
+  release:
+    name: Release
+    needs: [version, build]
+    if: github.event_name == 'push' && needs.version.outputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # the release and its tag
+    steps:
+      - name: Fetch the zips
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: zips
+          path: zips
+
+      - name: Fetch the notes
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: notes
+
+      - name: Publish, as not yet tried in the car
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          (cd zips && sha256sum -c SHA256SUMS.txt)
+          gh release create "$TAG" zips/* --prerelease --target "$GITHUB_SHA" \
+            --title "$TAG, not yet tried in the car" --notes-file notes.md

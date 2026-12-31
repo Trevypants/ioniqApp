@@ -1,0 +1,138 @@
+from __future__ import annotations
+
+import hashlib
+import runpy
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).parents[1] / "zip_check.py"
+sys.path.insert(0, str(SCRIPT.parent))
+import zip_check  # noqa: E402
+
+PROGRAM = b"the program that was just built"
+BRIDGE = b"#!/bin/sh\nSSID=Hyundai-CarPlay; PSK=__AUTO_PER_CAR_PSK__\n"
+
+
+def sums(files: dict[str, bytes], folder: str) -> bytes:
+    inside = {name[len(folder) :]: data for name, data in files.items() if name.startswith(folder)}
+    # Like make-aio.sh, which leaves every checksum list out of the lists, at any depth.
+    lines = [
+        f"{hashlib.sha256(data).hexdigest()}  {name}\n"
+        for name, data in sorted(inside.items())
+        if name.rpartition("/")[2] != "SHA256SUMS"
+    ]
+    return "".join(lines).encode()
+
+
+def good() -> dict[str, bytes]:
+    files = {
+        "payload.sh": b"a",
+        "iap2/payload.sh": b"b",
+        "iap2/iap2bt": PROGRAM,
+        "iap2/iap2_bridge.sh": BRIDGE,
+        "ioniqapp/payload.sh": b"c",
+        "ioniqapp/addons/one/addon.conf": b"d",
+    }
+    return signed(files)
+
+
+def signed(files: dict[str, bytes]) -> dict[str, bytes]:
+    files = {name: data for name, data in files.items() if not name.endswith("SHA256SUMS")}
+    files["iap2/usb-wifi/etc/SHA256SUMS"] = b"checked by the car"
+    for folder in ("iap2/", "ioniqapp/", ""):
+        files[f"{folder}SHA256SUMS"] = sums(files, folder)
+    return files | {"README-FIRST.txt": b"e", "deploy-all": b"1", "LICENSE": b"f", "NOTICE.md": b"g"}
+
+
+def problems(tmp_path, files: dict[str, bytes]) -> list[str]:
+    made = tmp_path / "made.zip"
+    with zipfile.ZipFile(made, "w") as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+    program = tmp_path / "iap2bt"
+    program.write_bytes(PROGRAM)
+    return zip_check.problems(made, program)
+
+
+def test_a_good_zip(tmp_path):
+    assert problems(tmp_path, good()) == []
+
+
+@pytest.mark.parametrize(
+    "missing",
+    ["payload.sh", "deploy-all", "iap2/payload.sh", "iap2/iap2bt", "iap2/iap2_bridge.sh", "ioniqapp/payload.sh"],
+)
+def test_a_file_the_installer_needs_is_missing(tmp_path, missing):
+    files = good()
+    del files[missing]
+    assert f"{missing} is missing" in problems(tmp_path, files)
+
+
+def test_another_program_than_the_one_built(tmp_path):
+    files = signed(good() | {"iap2/iap2bt": b"the official one"})
+    assert problems(tmp_path, files) == ["iap2/iap2bt is not the program that was just built"]
+
+
+def test_a_wrong_checksum(tmp_path):
+    files = good() | {"ioniqapp/payload.sh": b"changed"}
+    assert problems(tmp_path, files) == [
+        "SHA256SUMS: ioniqapp/payload.sh does not match",
+        "ioniqapp/SHA256SUMS: payload.sh does not match",
+    ]
+
+
+def test_a_file_without_a_checksum(tmp_path):
+    files = good() | {"ioniqapp/extra": b"x", "extra": b"x"}
+    assert problems(tmp_path, files) == [
+        "SHA256SUMS: extra is not listed",
+        "SHA256SUMS: ioniqapp/extra is not listed",
+        "ioniqapp/SHA256SUMS: extra is not listed",
+    ]
+
+
+def test_a_checksum_without_a_file_or_a_list(tmp_path):
+    files = good()
+    del files["ioniqapp/addons/one/addon.conf"]
+    del files["iap2/SHA256SUMS"]
+    assert problems(tmp_path, files) == [
+        "SHA256SUMS: ioniqapp/addons/one/addon.conf does not match",
+        "iap2/SHA256SUMS is missing",
+        "ioniqapp/SHA256SUMS: addons/one/addon.conf does not match",
+    ]
+
+
+@pytest.mark.parametrize("name", ["../x", "/x", "a/../../x", "a\\b"])
+def test_a_path_out_of_the_stick(tmp_path, name):
+    assert f"{name} is no safe path" in problems(tmp_path, good() | {name: b"x"})
+
+
+def test_a_wifi_password_of_the_builder(tmp_path):
+    files = signed(good() | {"iap2/iap2_bridge.sh": b"SSID=Hyundai-CarPlay; PSK=secret\n"})
+    assert problems(tmp_path, files) == ["iap2/iap2_bridge.sh does not make a password per car"]
+
+
+def test_files_of_hyundai(tmp_path):
+    files = signed(good() | {"ioniqapp/qml/Home.qml": b"x"})
+    assert problems(tmp_path, files) == ["ioniqapp/qml/Home.qml belongs to Hyundai"]
+
+
+def test_more_add_ons_than_the_car_shows(tmp_path):
+    more = {f"ioniqapp/addons/{name}/addon.conf": b"x" for name in ("two", "three", "four")}
+    assert problems(tmp_path, signed(good() | more)) == []
+    more["ioniqapp/addons/five/addon.conf"] = b"x"
+    assert problems(tmp_path, signed(good() | more)) == ["5 add-ons: IONIQ Tools shows 4 at most"]
+
+
+def test_it_runs_as_a_script(tmp_path, monkeypatch, capsys):
+    assert problems(tmp_path, good()) == []
+    arguments = ["zip_check.py", str(tmp_path / "made.zip"), str(tmp_path / "iap2bt")]
+    monkeypatch.setattr(sys, "argv", arguments)
+    with pytest.raises(SystemExit) as ended:
+        runpy.run_path(str(SCRIPT), run_name="__main__")
+    assert ended.value.code == 0
+    (tmp_path / "iap2bt").write_bytes(b"other")
+    assert zip_check.main(arguments[1:]) == 1
+    assert "not the program" in capsys.readouterr().err
