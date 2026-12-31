@@ -32,6 +32,8 @@ Issues, commits and logs of the checks are public. Nothing personal goes into th
   the owner runs the workflow "Accept".
 - `addons/bundle.env` says what the zip is built from. Our changes to addioCable are in the owner's fork of it, on the branch
   `car`. Each merge there gets a tag, `car-v<official version>-<ours>`; a pull request here then moves `bundle.env` to it.
+- The workflow "Updates" opens those pull requests, and the ones with a new official version. Read an official update before
+  merging it, and tell the owner what changes in the car. A version is offered once: closing its pull request refuses it.
 - Nothing is pushed to `main` or `car` directly.
 
 ## The original project
