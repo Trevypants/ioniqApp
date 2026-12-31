@@ -49,9 +49,55 @@ jobs:
           path: notes.md
           retention-days: 7
 
+  # The drivers for USB Wi-Fi sticks. addioCable's script builds them from pinned sources, on the same kind of
+  # computer as its own release, and checks them against its list. They are GPL: their source is released too.
+  drivers:
+    name: Drivers
+    needs: version
+    if: github.event_name == 'pull_request' || needs.version.outputs.tag != ''
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: ours
+          persist-credentials: false
+
+      - name: Read what the zip is built from
+        run: grep -E '^[A-Z_]+=[A-Za-z0-9._/-]+$' ours/addons/bundle.env >> "$GITHUB_ENV"
+
+      - name: Checkout addioCable
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.ADDIOCABLE_REPOSITORY }}
+          ref: refs/tags/${{ env.ADDIOCABLE_VERSION }}
+          path: addiocable
+          persist-credentials: false
+
+      - name: The version is the commit it should be
+        run: test "$(git -C addiocable rev-parse HEAD)" = "$ADDIOCABLE_COMMIT"
+
+      - name: Build the drivers
+        working-directory: addiocable
+        run: |
+          ./scripts/build-usb-wifi-drivers.sh dist/usb-wifi-drivers
+          ./scripts/package-usb-wifi.sh dist/wifi-check dist/usb-wifi-source.tar.gz
+
+      - name: Keep the drivers and their source
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: drivers
+          path: |
+            addiocable/dist/usb-wifi-drivers/drivers
+            addiocable/dist/usb-wifi-drivers/firmware
+            addiocable/dist/usb-wifi-source.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
   build:
     name: Build
-    needs: version
+    needs: [version, drivers]
     if: github.event_name == 'pull_request' || needs.version.outputs.tag != ''
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -85,6 +131,12 @@ jobs:
         run: |
           test "$(git -C addiocable rev-parse HEAD)" = "$ADDIOCABLE_COMMIT"
           test "$(git -C ioniqtools rev-parse HEAD)" = "$IONIQ_TOOLS_COMMIT"
+
+      - name: Fetch the drivers
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: drivers
+          path: addiocable/dist
 
       - name: Install LLVM / binutils
         run: |
@@ -131,8 +183,9 @@ jobs:
           for kind in Install Collect-Logs Uninstall; do
             cp "made/IONIQ-AIO-USB-$kind.zip" "zips/$VERSION-USB-$kind.zip"
           done
+          cp addiocable/dist/usb-wifi-source.tar.gz "zips/$VERSION-usb-wifi-source.tar.gz"
           cd zips
-          sha256sum ./*.zip | sed 's|\./||' > SHA256SUMS.txt
+          sha256sum ./*.zip ./*.tar.gz | sed 's|\./||' > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
 
       - name: Keep the zips

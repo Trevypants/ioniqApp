@@ -157,6 +157,7 @@ def test_the_notes_say_what_is_new_and_what_is_inside(repo):
     assert "car-v1.2.104-1" in notes
     assert "v2.8.66" in notes
     assert "unofficial" in notes
+    assert "usb-wifi-source" in notes
 
 
 def test_notes_leave_out_an_empty_part(repo):

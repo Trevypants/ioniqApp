@@ -105,6 +105,7 @@ def notes() -> str:
         "## What is inside\n\n"
         f"- addioCable `{inside('ADDIOCABLE_VERSION')}`: the official version in the name, with our changes\n"
         f"- IONIQ Tools `{inside('IONIQ_TOOLS_VERSION')}`\n"
+        "- Drivers for USB Wi-Fi sticks, under the GPL: `usb-wifi-source.tar.gz` is their source\n"
     )
     parts.append(
         "## Install\n\n"

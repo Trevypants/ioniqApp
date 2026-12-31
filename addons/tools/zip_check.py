@@ -18,8 +18,8 @@ NEEDED = ("payload.sh", "deploy-all", "iap2/payload.sh", PROGRAM, BRIDGE, "ioniq
 PASSWORD_PER_CAR = b"SSID=Hyundai-CarPlay; PSK=__AUTO_PER_CAR_PSK__"
 SUMS = "SHA256SUMS"
 FOLDERS_WITH_SUMS = ("", "iap2/", "ioniqapp/")
-# Added after the checksums were made, by addioCable's make-aio.sh.
-NOT_LISTED = {SUMS, "README-FIRST.txt", "deploy-all", "LICENSE", "NOTICE.md"}
+# Added after the checksums were made, by addioCable's make-aio.sh. It also leaves out every checksum list.
+NOT_LISTED = {"README-FIRST.txt", "deploy-all", "LICENSE", "NOTICE.md"}
 ADDONS = "ioniqapp/addons/"
 MOST_ADDONS = 4
 
@@ -37,7 +37,8 @@ def wrong_sums(files: dict[str, bytes], folder: str) -> list[str]:
         digest, _, name = line.partition("  ")
         listed[name] = digest
     here = {name[len(folder) :]: data for name, data in files.items() if name.startswith(folder)}
-    unlisted = sorted(set(here) - set(listed) - (NOT_LISTED if folder == "" else {SUMS}))
+    lists = {name for name in here if PurePosixPath(name).name == SUMS}
+    unlisted = sorted(set(here) - set(listed) - lists - (NOT_LISTED if folder == "" else set()))
     different = [
         name
         for name, digest in sorted(listed.items())

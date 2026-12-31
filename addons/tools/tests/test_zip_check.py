@@ -18,7 +18,12 @@ BRIDGE = b"#!/bin/sh\nSSID=Hyundai-CarPlay; PSK=__AUTO_PER_CAR_PSK__\n"
 
 def sums(files: dict[str, bytes], folder: str) -> bytes:
     inside = {name[len(folder) :]: data for name, data in files.items() if name.startswith(folder)}
-    lines = [f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in sorted(inside.items())]
+    # Like make-aio.sh, which leaves every checksum list out of the lists, at any depth.
+    lines = [
+        f"{hashlib.sha256(data).hexdigest()}  {name}\n"
+        for name, data in sorted(inside.items())
+        if name.rpartition("/")[2] != "SHA256SUMS"
+    ]
     return "".join(lines).encode()
 
 
@@ -36,6 +41,7 @@ def good() -> dict[str, bytes]:
 
 def signed(files: dict[str, bytes]) -> dict[str, bytes]:
     files = {name: data for name, data in files.items() if not name.endswith("SHA256SUMS")}
+    files["iap2/usb-wifi/etc/SHA256SUMS"] = b"checked by the car"
     for folder in ("iap2/", "ioniqapp/", ""):
         files[f"{folder}SHA256SUMS"] = sums(files, folder)
     return files | {"README-FIRST.txt": b"e", "deploy-all": b"1", "LICENSE": b"f", "NOTICE.md": b"g"}
@@ -92,7 +98,6 @@ def test_a_checksum_without_a_file_or_a_list(tmp_path):
     del files["ioniqapp/addons/one/addon.conf"]
     del files["iap2/SHA256SUMS"]
     assert problems(tmp_path, files) == [
-        "SHA256SUMS: iap2/SHA256SUMS does not match",
         "SHA256SUMS: ioniqapp/addons/one/addon.conf does not match",
         "iap2/SHA256SUMS is missing",
         "ioniqapp/SHA256SUMS: addons/one/addon.conf does not match",
