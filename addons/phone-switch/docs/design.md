@@ -167,19 +167,12 @@ of its address when there are two of a kind.
 The add-ons live in the owner's public fork of `LocalPaperAI/ioniqApp`, in new files only: `addons/<id>/` and one workflow
 of our own. The original stays the source for updates. (Fork: owner's wish. New files only: my call.)
 
-The workflow is started by hand, for a new add-on version or a new official release:
+The zip is built from the owner's two forks, of this project and of addioCable. How is described in
+`addons/maps-range/docs/design.md`, "The one zip". For the add-ons it also:
 
-1. Download `IONIQ-AIO-USB-Install.zip` from the newest stable addioCable release, or from a version typed in.
-2. Check it against that release's `SHA256SUMS.txt`. Stop if it does not match.
-3. Stop if the IONIQ Tools inside cannot install add-ons. Check its files for this, because some releases name it by
-   commit and not by version.
-4. Build and test every add-on and place each in `ioniqapp/addons/<id>/`. Stop if there are more than four, the limit in
-   IONIQ Tools.
-5. Leave every official file unchanged. Check all checksum files again in the finished zip.
-6. Publish it on the fork's Releases page, naming the official version and the add-on versions inside.
-
-IONIQ Tools therefore comes from the official zip, not from the fork. If the fork ever changes IONIQ Tools itself, this
-has to change too.
+- builds and tests every add-on and places each in `ioniqapp/addons/<id>/`;
+- stops if there are more than four, the limit in IONIQ Tools, or if the IONIQ Tools inside cannot install add-ons;
+- names the add-on versions in the notes of the release.
 
 Public repository rules: no logs, Wi-Fi passwords, Bluetooth addresses, phone names, jailbreak keys or Hyundai files.
 Ignore rules inside `addons/` cover the usual ones. Commits use GitHub's no-reply address.
