@@ -121,6 +121,18 @@ redact_stream() {
         sub(/[[:space:]]+$/, "", s)
         return s
     }
+    # BusyBox awk compiles a pattern that is built from strings again for every line, and that was nearly all the time a
+    # report took. A pattern between slashes is compiled once. So each line marked "gate" asks with such a pattern
+    # whether the slow ones can match at all. A new rule below needs its word here: tests/redact-gate.sh compares.
+    function plain(s) {
+        if (s ~ /[Pp][Aa][Ss][Ss]|[Pp][Ss][Kk]|vendor_elements|_ie[[:space:]]|ssh-|[Ss][Ss][Ii][Dd]|chars |uuid|identifier|Serial|ATD|\+C|len=|len:|ch=|hexdump|bplist|MMUS|wifi_connect/) return 0
+        if (s ~ /[Rr]oad|[Ss]treet|toward|[Dd]est|[Mm]aneuver|[Dd]esc|instruction|Some\(/) return 0
+        if (s ~ /[0-9A-Fa-f][0-9A-Fa-f][-:_ ][0-9A-Fa-f][0-9A-Fa-f][-:_ ][0-9A-Fa-f][0-9A-Fa-f][-:_ ][0-9A-Fa-f][0-9A-Fa-f][-:_ ][0-9A-Fa-f][0-9A-Fa-f][-:_ ][0-9A-Fa-f][0-9A-Fa-f]/) return 0
+        if (s ~ /[Mm][Aa][Cc]|evice|ID: |for peer |[Bb][Dd]_?[Aa][Dd]|:[Ff][Ee][0-9A-Fa-f][0-9A-Fa-f]:|000080FE/) return 0
+        if (s ~ /[0-9][[:space:]]*,[[:space:]]*[0-9]+[[:space:]]*,[[:space:]]*[0-9]+[[:space:]]*,[[:space:]]*[0-9]+[[:space:]]*,[[:space:]]*[0-9]+[[:space:]]*,/) return 0
+        if (s ~ /[A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9]/) return 0
+        return 1
+    }
     function mask_sep_macs(str, re, sep,    out, m, pre, post, ok) {
         out = ""
         while (match(str, re)) {
@@ -141,6 +153,7 @@ redact_stream() {
         return out str
     }
     function mask_dec_macs(str,    out, m, inner, nb, b, j, ok, ctx) {
+        if (str !~ /[0-9][[:space:]]*,[[:space:]]*[0-9]+[[:space:]]*,[[:space:]]*[0-9]+[[:space:]]*,[[:space:]]*[0-9]+[[:space:]]*,[[:space:]]*[0-9]+[[:space:]]*,/) return str	# gate
         out = ""
         while (match(str, dec_arr_re)) {
             m = substr(str, RSTART, RLENGTH)
@@ -183,6 +196,7 @@ redact_stream() {
         return head substr(h, 1, 30) "<HEX-REDACTED>"
     }
     function mask_hex12_macs(str,    out, m, h, low) {
+        if (str !~ /[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]/) return str	# gate
         out = ""
         while (match(str, "(bt_mac=0x|bt_mac=|mac=0x|mac=|bssid=0x|bssid=|device_id=0x|device_id=|Device ID is 0x|ID: |[Bb][Dd]_?[Aa][Dd][Dd][Rr]([Ee][Ss][Ss])?[[:space:]]*[:=]?[[:space:]]*(0x)?)" hex12_re)) {
             m = substr(str, RSTART, RLENGTH)
@@ -225,11 +239,29 @@ redact_stream() {
         }
         return out str
     }
-    function mask_macs(str) {
-        str = mask_eui64(str)
+    function mask_joined_macs(str) {
+        if (str !~ /[0-9A-Fa-f][0-9A-Fa-f][-:_][0-9A-Fa-f][0-9A-Fa-f][-:_][0-9A-Fa-f][0-9A-Fa-f][-:_][0-9A-Fa-f][0-9A-Fa-f][-:_][0-9A-Fa-f][0-9A-Fa-f][-:_][0-9A-Fa-f][0-9A-Fa-f]/) return str    # gate
         str = mask_sep_macs(str, mac_re, ":")
         str = mask_sep_macs(str, mac_us_re, "_")
-        str = mask_sep_macs(str, mac_hy_re, "-")
+        return mask_sep_macs(str, mac_hy_re, "-")
+    }
+    function mask_vin(str) {
+        if (str !~ /[A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9]/) return str    # gate
+        gsub(vin_re, "<VIN-REDACTED>", str)
+        return str
+    }
+    # The Wi-Fi driver writes each byte as a signed number: "for peer ffffffde:ffffff9d:3:2f:62:4d"
+    function mask_peer(str,    m, b) {
+        if (!match(str, /for peer [0-9A-Fa-f]+:[0-9A-Fa-f]+:[0-9A-Fa-f]+:[0-9A-Fa-f]+:[0-9A-Fa-f]+:[0-9A-Fa-f]+/)) return str
+        m = substr(str, RSTART + 9, RLENGTH - 9)
+        if (m ~ /^[Ff:]+$/) return str
+        split(m, b, ":")
+        return substr(str, 1, RSTART + 8) b[1] ":" b[2] ":" b[3] ":xx:xx:" b[6] substr(str, RSTART + RLENGTH)
+    }
+    function mask_macs(str) {
+        str = mask_peer(str)
+        str = mask_eui64(str)
+        str = mask_joined_macs(str)
         if (str ~ /(P2P|Beacon|Probe|Action|EAPOL)/ && str ~ /hexdump\(len=[0-9]+\):/) {
             sub(/hexdump\(len=[0-9]+\):.*$/, "hexdump: <FRAME-HEX-REDACTED>", str)
         }
@@ -239,7 +271,9 @@ redact_stream() {
         str = mask_hex12_macs(str)
         str = mask_dec_macs(str)
         gsub(/(wps_uuid|uuid)[[:space:]]*=[[:space:]]*[0-9A-Fa-f-]+/, "uuid=<UUID-REDACTED>", str)
-        gsub(/SerialNumber[[:space:]]*=[[:space:]]*[^[:space:],;]+/, "SerialNumber=<SERIAL-REDACTED>", str)
+        # iPhoneInfo of iap2bt: the USB identifier of the iPhone is its UDID
+        gsub(/usb_transport_identifier[[:space:]]*[:=][[:space:]]*(Some\()?"?[0-9A-Fa-f-]+"?\)?/, "usb_transport_identifier: <UDID-REDACTED>", str)
+        gsub(/SerialNumber[[:space:]]*[:=][[:space:]]*[^[:space:],;]+/, "SerialNumber=<SERIAL-REDACTED>", str)
         return str
     }
     function mask_key_val(str, key_re, tag,    out, m, eqp, brp, q1, sq1, head) {
@@ -269,6 +303,7 @@ redact_stream() {
         return out str
     }
     function mask_nav(str,    val_re, road_k, dest_k, desc_k) {
+        if (str !~ /[Rr]oad|[Ss]treet|toward|[Dd]est|[Mm]aneuver|[Dd]esc|instruction|Some\(|MMUS/) return str	# gate
         gsub("after Some\\(" qstr "\\)", "after Some(\"<ROAD-REDACTED>\")", str)
         gsub("road Some\\(" qstr "\\)", "road Some(\"<ROAD-REDACTED>\")", str)
         gsub("destination Some\\(" qstr "\\)", "destination Some(\"<DEST-REDACTED>\")", str)
@@ -330,6 +365,8 @@ redact_stream() {
             print line
             next
         }
+        for (i = 1; i <= n_ssid; i++) line = replace_literal(line, ssid[i], "<SSID-REDACTED>")
+        if (plain(line)) { print line; next }	# gate
         gsub(/wpa_passphrase[[:space:]]*=[[:space:]]*"[^"]*"/, "wpa_passphrase=\"<PSK-REDACTED>\"", line)
         gsub(/wpa_passphrase[[:space:]]*=[[:space:]]*[^[:space:];,"]+/, "wpa_passphrase=<PSK-REDACTED>", line)
         gsub(/passphrase[[:space:]]*=[[:space:]]*"[^"]*"/, "passphrase=\"<PSK-REDACTED>\"", line)
@@ -343,7 +380,6 @@ redact_stream() {
         gsub(/IQ_PSK=[^[:space:]]+/, "IQ_PSK=<PSK-REDACTED>", line)
         gsub(/ssh-(rsa|ed25519|dss|ecdsa)[[:space:]]+[A-Za-z0-9+\/=]+/, "ssh-key <SSH-KEY-REDACTED>", line)
         gsub(/ chars \047.*\.\.\.\047 from /, " chars from ", line)
-        for (i = 1; i <= n_ssid; i++) line = replace_literal(line, ssid[i], "<SSID-REDACTED>")
         if (line ~ /wifi_connect: /) {
             gsub("ssid=\\[[^]]*\\]", "ssid=[<SSID-REDACTED>]", line)
             gsub(" for \\[[^]]*\\]", " for [<SSID-REDACTED>]", line)
@@ -356,9 +392,14 @@ redact_stream() {
         line = mask_hex_dump(line)
         line = mask_macs(line)
         line = mask_nav(line)
-        gsub(vin_re, "<VIN-REDACTED>", line)
+        line = mask_vin(line)
         gsub(/ATD[0-9+*#]+/, "ATD<PHONE-REDACTED>", line)
         gsub(/\+CLIP:[[:space:]]*"[^"]*"/, "+CLIP: \"<PHONE-REDACTED>\"", line)
+        # the other answers of the phone with a number: call list, second call, own number (it may come after a name)
+        while (match(line, /\+(CLCC|CCWA|CNUM|COLP):[^"<]*"[-+*# ()0-9]+"/) || match(line, /\+CNUM:[^<]*"[-+*# ()0-9]+"/)) {
+            _ph = substr(line, RSTART, RLENGTH); sub(/"[-+*# ()0-9]+"$/, "\"<PHONE-REDACTED>\"", _ph)
+            line = substr(line, 1, RSTART - 1) _ph substr(line, RSTART + RLENGTH)
+        }
         print line
     }
     '
@@ -368,6 +409,8 @@ if [ "${1:-}" = "--redact-stdin" ]; then
     redact_stream
     exit 0
 fi
+# Collecting keeps both cores busy, often while CarPlay is running: let audio and video go first.
+renice -n 15 -p $$ >/dev/null 2>&1 || true
 
 POPUP_ONLY=0
 if [ "${1:-}" = "--popup-only" ]; then
@@ -477,13 +520,34 @@ sha_cmd() {
     fi
 }
 
-redact_file() {
+# How well the car hears the phone, asked once per report (addioCable asks during the drive only with diag-on, as it
+# can hold up the stream). bcmdhd has no station dump; a USB adapter has no wl. No address is printed.
+phone_signal() {
+    echo "-- hotspot: settings and the phone's signal --"
+    for _hf in no_vht band_24 ht40 vht80 diag; do [ ! -f "$RW_OM/iap2/$_hf" ] || echo "$_hf is set"; done
+    _ph=""
+    ! command -v wl >/dev/null 2>&1 || _ph=$(wl -i wlan0 assoclist 2>/dev/null | sed -n 's/^assoclist  *//p' | head -n 1)
+    if [ -n "$_ph" ]; then
+        echo "phone: $(wl -i wlan0 rssi "$_ph" 2>/dev/null | sed -n 's/^\(-[0-9][0-9]*\).*/\1/p' | head -n 1) dBm"
+        wl -i wlan0 sta_info "$_ph" 2>/dev/null |
+            grep -iE '^[[:space:]]*(idle|in network|tx (total|ucast|failures|pkts)|rate of last|rx (total|ucast|decrypt)|per antenna rssi)' | head -n 14
+    elif command -v iw >/dev/null 2>&1; then
+        iw dev wlan0 station dump 2>/dev/null | grep -E '^[[:space:]]*(inactive time|signal|tx (bitrate|retries|failed)|rx bitrate)' | head -n 14
+    fi
+    # with diag-on addioCable asks right after a dropout; that says more than one value at the end
+    grep 'radio: ' "$RW_OM/flight-recorder.log" 2>/dev/null | tail -n 20
+    return 0
+}
+
+redact_file() {    # <source> <result> [max bytes] [name of the source for the index]
     _src=$1; _dst=$2; _max=${3:-0}
     [ -f "$_src" ] || return 0
     if [ "$_max" -gt 0 ] 2>/dev/null && [ "$(wc -c < "$_src")" -gt "$_max" ]; then
+        printf '%s\tend\t%s\n' "${_dst##*/}" "${4:-$_src}" >> "$STAGE/index.tmp"
         # Drop the first line: tail can cut off the label the filter needs.
         tail -c "$_max" "$_src" 2>/dev/null | sed 1d | redact_stream > "$_dst"
     else
+        printf '%s\tall\t%s\n' "${_dst##*/}" "${4:-$_src}" >> "$STAGE/index.tmp"
         redact_stream < "$_src" > "$_dst"
     fi
 }
@@ -514,6 +578,60 @@ redact_bg() {
 
 _ver=$(head -n 1 "$RW_IQ/bin/version.txt" 2>/dev/null | tr -cd 'A-Za-z0-9._-' || true)
 [ -n "$_ver" ] || _ver="not recorded (not installed, or older than this file)"
+
+# ---- 0. Problems found: known patterns, shown at the top of the report ----------------------
+# Names from the logs pass only as letters, digits, dots and underscores.
+problems() {
+    _bl="$TMP_SRC/ioniqapp-boot.log"; _mounts=${COLLECT_MOUNTS:-/proc/mounts}
+    if [ ! -f "$RW_IQ/bin/ioniqappd" ]; then
+        echo "- IONIQ Tools is not installed"
+    elif [ -f "$RW_IQ/disabled" ]; then
+        echo "- IONIQ Tools is switched off (the file $RW_IQ/disabled)"
+    else
+        [ -s "$_bl" ] || echo "- no boot log: ioniqapp.service did not run since the car was switched on"
+        if [ -r "$_mounts" ] && ! grep -q 'QHMI_HomeScreenMain_Advanced\.qml ' "$_mounts"; then
+            echo "- the tiles are not on the Home screen: no patched Home file is in place"
+        fi
+        if command -v pidof >/dev/null 2>&1; then
+            for _pn in ioniqappd ioniqtermd; do
+                [ ! -f "$RW_IQ/bin/$_pn" ] || pidof "$_pn" >/dev/null 2>&1 || echo "- $_pn is not running"
+            done
+        fi
+        for _pf in ui/IoniqControlApp.qml ui/icon_ioniq_control.png ui/icon_ioniq_terminal.png; do
+            [ -s "$RW_IQ/$_pf" ] || echo "- a file is missing: $_pf (install again)"
+        done
+    fi
+    [ ! -s "$_bl" ] || LC_ALL=C awk '
+        function name(s) { gsub(/[^A-Za-z0-9._]/, "", s); return s }
+        function once(s) { if (!(s in SEEN)) { SEEN[s] = 1; print "- " s } }
+        {
+            i = index($0, "] "); if (!i || $0 !~ /^\[[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/) next
+            m = substr($0, i + 2); split(m, a, " "); th = name(a[2])
+            if (m ~ /^SELF-HEAL: boot_attempts=/) once("the Home screen did not stay up in the last boots, or they were very short: this boot has the stock Home screen")
+            else if (m ~ /^REFUSED \[/) once(name(a[3]) " (theme " th ") stayed stock: the file of the car is not the one that was patched")
+            else if (m ~ /^WARN \[.*QML patch failed/) once("theme " th " stayed stock: its files do not match any that the patch knows")
+            else if (m ~ /^ERROR \[.*could not store/) once("the patched files of theme " th " could not be stored (is /rw_data full?)")
+            else if (m ~ /^ERROR \[/) once(name(a[3]) " (theme " th ") stayed stock: it could not be put in place")
+            else if (m ~ /^ERROR: chsmack/) once("a Smack label could not be set")
+            else if (m ~ /^ERROR: could not save/) once("the settings could not be saved (is /rw_data full?)")
+        }' "$_bl" 2>/dev/null
+    _inst="$USB/IONIQAPP-INSTALL.log"
+    if [ -s "$_inst" ]; then
+        # only the last install in the file counts
+        LC_ALL=C awk '/ERROR: .*(unit untouched|marker intact)/ { e = 1 } / DONE: / { e = 0 } END { if (e) print "- the last install from this stick was refused, see IONIQAPP-INSTALL.log" }' "$_inst" 2>/dev/null
+    fi
+    _full=$(df -P "$RW_IQ" 2>/dev/null | awk 'NR == 2 { sub(/%/, "", $5); if ($5 + 0 >= 98) print $5 }')
+    [ -z "$_full" ] || echo "- the storage of the app is $_full% full"
+    [ -f "$RW_OM/iap2/iap2bt" ] || echo "- addioCable is not installed: without it there is no wireless CarPlay or Android Auto"
+}
+{
+    echo "== Problems found =="
+    problems > "$STAGE/problems.tmp"
+    if [ -s "$STAGE/problems.tmp" ]; then cat "$STAGE/problems.tmp"; else echo "none"; fi
+    echo "Only known patterns are searched, so \"none\" does not prove that all is well."
+    echo ""
+} 2>/dev/null | redact_stream > "$STAGE/00-problems.txt"
+rm -f "$STAGE/problems.tmp"
 
 # ---- 1. Build 01-summary.txt ---------------------------------------------------------------
 {
@@ -566,19 +684,23 @@ _ver=$(head -n 1 "$RW_IQ/bin/version.txt" 2>/dev/null | tr -cd 'A-Za-z0-9._-' ||
     for qf in \
         "$APP_DIR/share/AppHomeScreen/qml_eco3.0/component/QMenuPageNoDrag.qml" \
         "$APP_DIR/share/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.qml" \
+        "$APP_DIR/share/AppHomeScreen/qml_eco3.0/component/QButtonBatteryHomeItemEco3.qml" \
         "$APP_DIR/share/AppStandbyClock/qml_eco3.0/Screen_AppStandbyClock_Confirm_Profile.qml" \
         "$APP_DIR/share/AppStandbyClock/qml_eco3.0/Screen_AppStandbyClock_Confirm.qml" \
         "$APP_DIR/share/Statusbar/qml_eco3.0/main.qml" \
+        "$APP_DIR/share/AppOSDManager/qml_eco3.0/mainOSD.qml" \
         "$APP_DIR/share/AppHomeScreen/qml_new2.0/component/QMenuPageNoDrag.qml" \
         "$APP_DIR/share/AppHomeScreen/qml_new2.0/HomeScreen/QHMI_HomeScreenMain_Advanced.qml" \
         "$APP_DIR/share/AppStandbyClock/new_qml/Screen_AppStandbyClock_Confirm_Profile.qml" \
         "$APP_DIR/share/AppStandbyClock/new_qml/Screen_AppStandbyClock_Confirm.qml" \
         "$APP_DIR/share/Statusbar/qml_new2.0/main.qml" \
+        "$APP_DIR/share/AppOSDManager/qml_new2.0/mainOSD.qml" \
         "$APP_DIR/share/AppHomeScreen/qml_genesis/component/QMenuPageNoDrag.qml" \
         "$APP_DIR/share/AppHomeScreen/qml_genesis/HomeScreen/QHMI_HomeScreenMain_Advanced.qml" \
         "$APP_DIR/share/AppStandbyClock/qml_genesis/Screen_AppStandbyClock_Confirm_Profile.qml" \
         "$APP_DIR/share/AppStandbyClock/qml_genesis/Screen_AppStandbyClock_Confirm.qml" \
         "$APP_DIR/share/Statusbar/qml_genesis/main.qml" \
+        "$APP_DIR/share/AppOSDManager/qml_genesis/mainOSD.qml" \
         "$APP_DIR/share/AssistantWindow/qml/components/QHMI_RingList.qml" \
         "$APP_DIR/share/AssistantWindow/qml/components/QHMI_RingList4G.qml" \
         "$APP_DIR/plugins/ElectricityUseWidget/qml/main_AW.qml" \
@@ -588,15 +710,36 @@ _ver=$(head -n 1 "$RW_IQ/bin/version.txt" 2>/dev/null | tr -cd 'A-Za-z0-9._-' ||
         "$APP_DIR/plugins/PHEVWidget/qml/main_AW.qml"; do
         [ -f "$qf" ] && sha_cmd "$qf" || echo "absent: $qf"
     done
+    echo "-- HomeTiles state --"
+    _htd="/rw_data/eco-home-tiles"
+    if [ -d "$_htd" ]; then
+        ls -la "$_htd" 2>&1 || true
+        if command -v chsmack >/dev/null 2>&1; then
+            chsmack "$_htd" "$_htd"/* 2>&1 || true
+        fi
+        for _htj in "$_htd"/*.json; do
+            [ -f "$_htj" ] || continue
+            echo "-- $_htj --"
+            cat "$_htj" 2>/dev/null || true
+            echo ""
+        done
+    else
+        echo "absent: $_htd"
+    fi
+    for _htq in "$APP_DIR"/share/AppHomeScreen/qml_*/HomeScreen/QHMI_HomeScreenMain_Advanced.qml; do
+        [ -f "$_htq" ] || continue
+        echo "-- $_htq (head -n 2) --"
+        head -n 2 "$_htq" 2>/dev/null || true
+    done
     echo "-- Relevant /proc/mounts --"
-    [ -r /proc/mounts ] && grep -E 'AppHomeScreen|AppStandbyClock|Statusbar|AssistantWindow|ElectricityUseWidget|CompassWidget|ClockWidget|PHEVWidget|AppNavi|/navi|hyundaiENew|ioniqapp|/rw_data|/run' /proc/mounts 2>/dev/null || true
+    [ -r /proc/mounts ] && grep -E 'AppHomeScreen|AppStandbyClock|Statusbar|AppOSDManager|AssistantWindow|ElectricityUseWidget|CompassWidget|ClockWidget|PHEVWidget|AppNavi|/navi|/app/bin/.*\.mp4|hyundaiENew|ioniqapp|/rw_data|/run' /proc/mounts 2>/dev/null || true
     echo "-- Active Navigation Partition (/update/activeNaviPath) --"
     [ -f /update/activeNaviPath ] && cat /update/activeNaviPath 2>/dev/null || echo "(absent: default /navi/Bin/AppNavi)"
     ls -la /navi/Bin/AppNavi* /navi2/Bin/AppNavi* 2>/dev/null || true
     echo ""
 
     echo "== IONIQ Tools Feature Configuration =="
-    for cf in settings.conf boot_attempts skip_confirm fast_boot auto_projection ota_block no_statusbar no_evpanel evpanel_slot fuelpanel_slot fuelpanel.conf carinfo.state carinfo.reminded vehicle_et panel.conf starkey_mode wheelkey_mode sli_mode autoheat.conf rclimate.conf rclimate_seats rclimate_extend rclimate_log boot_logo mock disabled; do
+    for cf in settings.conf boot_attempts skip_confirm fast_boot auto_projection ota_block no_statusbar no_evpanel evpanel_slot fuelpanel_slot fuelpanel.conf carinfo.state carinfo.reminded vehicle_et vehicle_gui panel.conf starkey_mode wheelkey_mode mapkey_mode navkey_mode mediakey_mode modekey_mode star_toggle swrc_swap tunekey_mode dual_nav tbt_onboard aa_dpi auto_precond auto_precond_min_soc precond_max_min sli_mode faw_off lka_mode hud_mode hud_offset hud_day hud_night autoheat.conf rclimate.conf rclimate_seats rclimate_extend rclimate_log mute_ims_osd ev6_home boot_logo boot_logo_target mock disabled; do
         if [ -f "$RW_IQ/$cf" ]; then
             printf '%s=%s\n' "$cf" "$(tr '\n' ' ' < "$RW_IQ/$cf" 2>/dev/null)"
         fi
@@ -617,6 +760,15 @@ _ver=$(head -n 1 "$RW_IQ/bin/version.txt" 2>/dev/null | tr -cd 'A-Za-z0-9._-' ||
         echo ""
         rm -f "$STAGE/carinfo.tmp"
     fi
+    # What the frames behind "Drive data (beta)" say in this car, only when it is switched on. It ends after 3 s.
+    if [ -x "$RW_IQ/bin/ioniq-carinfo" ] && grep -q '^DRIVE_DATA=on' "$RW_IQ/settings.conf" 2>/dev/null; then
+        echo "-- drive data --"
+        _ddw=nofuel
+        [ "$(tr -d '\r\n ' 2>/dev/null < "$RW_IQ/vehicle_et")" = 0 ] && _ddw=fuel
+        IONIQAPP_BASE="$RW_IQ" "$RW_IQ/bin/ioniq-carinfo" drive-once "$_ddw" </dev/null 2>&1 | head -c 2048
+        cat /run/ioniqapp/drive-data 2>/dev/null
+        echo ""
+    fi
     for ad in "$RW_IQ"/addons/*/addon.conf; do
         [ -f "$ad" ] && echo "add-on: ${ad%/addon.conf}"
     done
@@ -629,9 +781,9 @@ _ver=$(head -n 1 "$RW_IQ/bin/version.txt" 2>/dev/null | tr -cd 'A-Za-z0-9._-' ||
     fi
     if [ -d "$RW_OM/iap2" ] || [ -d "$RUN_OM" ]; then
         echo "-- Coexisting CarPlay Ultra / Dock / Corners State --"
-        ls -la "$RW_OM/iap2/vs_listen" "$RW_OM/iap2/vs_classic" "$RW_OM/iap2/vs_apps" "$RW_OM/iap2/vs_ultra" "$RW_OM/iap2/vs_cmd" "$RW_OM/iap2/vs_seats" "$RW_OM/iap2/dock.conf" "$RW_OM/iap2/corners.conf" \
-               "$RUN_OM/cpaac.ultra" "$RUN_OM/cpaac.ultra.backoff" "$RUN_OM/cpaac.ultra.split_force" "$RUN_OM/cpaac.split" "$RUN_OM/cpaac.apps" "$RUN_OM/cpaac.vspi" "$RUN_OM/cpaac.dock" "$RUN_OM/cpaac.corners" "$RUN_OM/cpaac.rhd" "$RUN_OM/state" "$RUN_OM/vs-cmd" /tmp/CANService 2>&1 || true
-        for _vf in "$RW_OM/iap2/vs_cmd" "$RW_OM/iap2/vs_seats" "$RW_OM/iap2/vs_kept" "$RW_OM/iap2/dock.conf" "$RW_OM/iap2/corners.conf" "$RUN_OM/cpaac.corners" "$RUN_OM/cpaac.rhd" "$RUN_OM/cpaac.split" "$RUN_OM/state" "$RUN_OM/cpaac.ids" "$RUN_OM/vs-climate"; do
+        ls -la "$RW_OM/iap2/vs_listen" "$RW_OM/iap2/vs_classic" "$RW_OM/iap2/vs_apps" "$RW_OM/iap2/vs_ultra" "$RW_OM/iap2/vs_cmd" "$RW_OM/iap2/vs_radio" "$RW_OM/iap2/vs_seats" "$RW_OM/iap2/dock.conf" "$RW_OM/iap2/corners.conf" "$RW_OM/iap2/scale.conf" "$RW_OM/iap2/display.conf" \
+               "$RUN_OM/cpaac.ultra" "$RUN_OM/cpaac.ultra.backoff" "$RUN_OM/cpaac.ultra.split_force" "$RUN_OM/cpaac.split" "$RUN_OM/cpaac.apps" "$RUN_OM/cpaac.vspi" "$RUN_OM/cpaac.dock" "$RUN_OM/cpaac.corners" "$RUN_OM/cpaac.scale" "$RUN_OM/cpaac.rhd" "$RUN_OM/state" "$RUN_OM/vs-cmd" /tmp/CANService 2>&1 || true
+        for _vf in "$RW_OM/iap2/vs_cmd" "$RW_OM/iap2/vs_radio" "$RW_OM/iap2/vs_seats" "$RW_OM/iap2/vs_kept" "$RW_OM/iap2/dock.conf" "$RW_OM/iap2/corners.conf" "$RW_OM/iap2/scale.conf" "$RW_OM/iap2/display.conf" "$RUN_OM/cpaac.corners" "$RUN_OM/cpaac.scale" "$RUN_OM/cpaac.rhd" "$RUN_OM/cpaac.split" "$RUN_OM/state" "$RUN_OM/cpaac.ids" "$RUN_OM/vs-climate"; do
             [ -f "$_vf" ] && printf '%s=%s\n' "$_vf" "$(tr '\n' ' ' < "$_vf" 2>/dev/null)"
         done
     fi
@@ -687,6 +839,7 @@ _ver=$(head -n 1 "$RW_IQ/bin/version.txt" 2>/dev/null | tr -cd 'A-Za-z0-9._-' ||
     fi
     command -v iw >/dev/null 2>&1 && { echo "-- iw dev wlan0 info --"; iw dev wlan0 info 2>&1 || true; }
     command -v wl >/dev/null 2>&1 && { echo "-- wl status/chanspec --"; wl -i wlan0 status 2>&1 || true; wl -i wlan0 chanspec 2>&1 || true; }
+    phone_signal
     command -v ip >/dev/null 2>&1 && {
         echo "-- ip addr wlan0 --"; ip addr show dev wlan0 2>&1 || true
         echo "-- ip route --"; ip route show 2>&1 || true
@@ -728,9 +881,45 @@ if [ -d "$RW_IQ/logs" ]; then
         [ -f "$lf" ] || continue
         redact_bg "$lf" "$STAGE/logs/$(basename "$lf")" 204800
     done
-    _newest_can=$(ls -t "$RW_IQ/logs/can"/*.txt 2>/dev/null | head -n 1 || true)
+    _newest_can=$(ls -t "$RW_IQ/logs/can"/*.txt 2>/dev/null | grep -v -e '-can1\.txt$' -e '/radio-[^/]*$' | head -n 1 || true)
+    [ -n "$_newest_can" ] || _newest_can=$(ls -t "$RW_IQ/logs/can"/*.txt 2>/dev/null | head -n 1 || true)
     if [ -n "$_newest_can" ] && [ -f "$_newest_can" ]; then
-        redact_bg "$_newest_can" "$STAGE/logs/latest-can-capture-tail.txt" 65536
+        redact_bg "$_newest_can" "$STAGE/logs/latest-can-capture-tail.log" 65536
+    fi
+    # A radio recording of the last days as a whole, with the CAN capture of that time and what the radio app offers:
+    # a driver who puts the stick in instead of exporting brings it along too
+    _radio=$(ls -t "$RW_IQ/logs/can"/radio-*.txt 2>/dev/null | head -n 1 || true)
+    _now=$(date +%s 2>/dev/null || echo 0); _age=0
+    [ -z "$_radio" ] || _age=$((_now - $(date -r "$_radio" +%s 2>/dev/null || echo "$_now")))
+    if [ -n "$_radio" ] && [ "$_age" -lt 259200 ]; then
+        redact_bg "$_radio" "$STAGE/logs/radio-recording.log" 8400000
+        [ -n "$_newest_can" ] && redact_bg "$_newest_can" "$STAGE/logs/radio-can.log" 12000000
+    else
+        _radio=""
+    fi
+    # Include a recent (< 3 days) full CAN Logger capture + its matching can1 file in the archive
+    # when not already packaged as radio-can.log, so users only need to attach ioniqApp-logs.tar.gz.
+    if [ -z "$_radio" ] && [ -n "$_newest_can" ] && [ -f "$_newest_can" ]; then
+        _can_age=$((_now - $(date -r "$_newest_can" +%s 2>/dev/null || echo "$_now")))
+        if [ "$_can_age" -lt 259200 ]; then
+            redact_bg "$_newest_can" "$STAGE/logs/latest-can-capture.log" 12000000
+            _newest_can1="${_newest_can%.txt}-can1.txt"
+            [ -f "$_newest_can1" ] && redact_bg "$_newest_can1" "$STAGE/logs/latest-can-capture-can1.log" 12000000
+        fi
+    fi
+    if [ -n "$_radio" ] || [ -e "$RW_OM/iap2/vs_radio" ]; then
+        # Asking the radio takes about a minute and the answer only changes with an update: ask once and keep it
+        _rd="$RW_IQ/logs/can/radio-interfaces.cache"
+        _rk="# $_ver, $(head -n 1 "$ETC_DIR/version.txt" 2>/dev/null | tr -d '\r\n'), $([ -e "$RW_OM/iap2/vs_radio" ] && echo radio app), ${_radio##*/}"
+        if [ "$(head -n 1 "$_rd" 2>/dev/null)" != "$_rk" ]; then
+            { echo "$_rk"; sh "${0%/*}/ioniq-radiolog.sh" describe 2>/dev/null; } > "$STAGE/radio-describe.tmp" || true
+            # an empty answer (radio not up yet) is not kept
+            if [ "$(wc -l < "$STAGE/radio-describe.tmp")" -gt 1 ]; then
+                cp "$STAGE/radio-describe.tmp" "$_rd.new" 2>/dev/null && mv -f "$_rd.new" "$_rd" 2>/dev/null || rm -f "$_rd.new" 2>/dev/null
+            fi
+            _rd="$STAGE/radio-describe.tmp"
+        fi
+        redact_bg "$_rd" "$STAGE/logs/radio-interfaces.log" 1000000 "ioniq-radiolog.sh describe"
     fi
 fi
 
@@ -763,10 +952,10 @@ if [ -n "$_dlt_files" ]; then
         } > "$_dlt_raw"
         grep -aE 'IONIQAPP|auto-confirm|Confirm_Profile|NotifyConfirmStatus|AppHomeScreen|AppStandbyClock|Statusbar|NotificationManager|AppDMClient|TmsRemoteApp| PRJA | AMGR | AUDI | AUDM | UISH |Qml|qml|dropbear|wlan0|wpa_supplicant|SigNum|segfault|backtrace' \
             "$_dlt_raw" | tail -n 400 > "$STAGE/dlt-ioniqapp-hmi.tmp" || true
-        redact_bg "$STAGE/dlt-ioniqapp-hmi.tmp" "$STAGE/logs/dlt-ioniqapp-hmi.txt"
+        redact_bg "$STAGE/dlt-ioniqapp-hmi.tmp" "$STAGE/logs/dlt-ioniqapp-hmi.log"
         grep -aiE 'NavigationTxMessage|BatteryCondition|WinterMode|setBatteryCondition|Precond|WRITE Data|0x04ed|0x00c7|0x0227|04 ed 08|00 c7 08|02 27 08' \
             "$_dlt_raw" | tail -n 250 > "$STAGE/dlt-can-precond.tmp" || true
-        redact_bg "$STAGE/dlt-can-precond.tmp" "$STAGE/logs/dlt-can-precond.txt"
+        redact_bg "$STAGE/dlt-can-precond.tmp" "$STAGE/logs/dlt-can-precond.log"
         rm -f "$_dlt_raw" 2>/dev/null || true
     elif command -v strings >/dev/null 2>&1; then
         _dlt_raw="$STAGE/dlt-strings.tmp"
@@ -778,10 +967,10 @@ if [ -n "$_dlt_files" ]; then
         } > "$_dlt_raw"
         grep -E 'IONIQAPP|auto-confirm|Confirm_Profile|NotifyConfirmStatus|AppHomeScreen|AppStandbyClock|Statusbar|AppDMClient|TmsRemoteApp|Qml|segfault' \
             "$_dlt_raw" | tail -n 300 > "$STAGE/dlt-ioniqapp-hmi.tmp" || true
-        redact_bg "$STAGE/dlt-ioniqapp-hmi.tmp" "$STAGE/logs/dlt-ioniqapp-hmi.txt"
+        redact_bg "$STAGE/dlt-ioniqapp-hmi.tmp" "$STAGE/logs/dlt-ioniqapp-hmi.log"
         grep -iE 'NavigationTxMessage|BatteryCondition|WinterMode|setBatteryCondition|Precond|WRITE Data|04 ed 08|00 c7 08|02 27 08' \
             "$_dlt_raw" | tail -n 200 > "$STAGE/dlt-can-precond.tmp" || true
-        redact_bg "$STAGE/dlt-can-precond.tmp" "$STAGE/logs/dlt-can-precond.txt"
+        redact_bg "$STAGE/dlt-can-precond.tmp" "$STAGE/logs/dlt-can-precond.log"
         rm -f "$_dlt_raw" 2>/dev/null || true
     fi
 fi
@@ -799,10 +988,32 @@ fi
     fi
     echo "== dmesg (last 300 lines) =="
     dmesg 2>/dev/null | tail -n 300 || echo "dmesg unavailable"
-} | redact_stream > "$STAGE/logs/kernel-and-crashes.txt"
+} | redact_stream > "$STAGE/logs/kernel-and-crashes.log"
 
 redact_wait
-rm -f "$STAGE"/dlt-*.tmp 2>/dev/null || true
+rm -f "$STAGE"/dlt-*.tmp "$STAGE/radio-describe.tmp" 2>/dev/null || true
+
+# ---- Index: what each file of the archive is --------------------------------------------------
+{
+    echo "IONIQ Tools logs"
+    echo "Version:  $_ver"
+    echo "Firmware: $(head -n 1 "$ETC_DIR/version.txt" 2>/dev/null | tr -d '\r\n')"
+    echo "Taken:    $(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null), $(cut -d' ' -f1 /proc/uptime 2>/dev/null) s after power-on"
+    echo ""
+    echo "Times in the logs: [HH:MM:SS up N] = clock of the car and seconds since power-on. iap2bt.log counts from the start"
+    echo "of iap2bt, cpaac*.log from power-on. The clock can be wrong until the car has the time; the seconds are not."
+    echo "Private data is masked. \"end\" = only the last part of a long file is here."
+    echo ""
+    printf '%-40s %9s  %-5s %s\n' FILE BYTES PART SOURCE
+    for _if in "$STAGE"/logs/*; do
+        [ -f "$_if" ] || continue
+        _in=${_if##*/}
+        _is=$(IX="$_in" awk -F '\t' '$1 == ENVIRON["IX"] { s = $2 "\t" $3 } END { print s }' "$STAGE/index.tmp" 2>/dev/null)
+        [ -n "$_is" ] || _is="-	made for this report"
+        printf '%-40s %9s  %-5s %s\n' "$_in" "$(wc -c < "$_if" | tr -d ' ')" "${_is%%	*}" "${_is#*	}"
+    done
+} | redact_stream > "$STAGE/00-index.txt"
+rm -f "$STAGE/index.tmp"
 
 # ---- 5. Assemble single-file ioniqApp-bugreport.txt (capped < 512 KB for GitHub Issues) ----
 if [ ! -s "$STAGE/01-summary.txt" ]; then
@@ -831,11 +1042,12 @@ Attach THIS file (ioniqApp-bugreport.txt) directly to your GitHub Issue at:
 ================================================================================
 
 EOF
+    cat "$STAGE/00-problems.txt" 2>/dev/null
     cat "$STAGE/01-summary.txt"
     append_section "IONIQAPP-INSTALL.log" "$STAGE/logs/IONIQAPP-INSTALL.log" 24576
     append_section "ioniqapp-boot.log" "$STAGE/logs/ioniqapp-boot.log" 32768
     append_section "ioniqapp.log (tail)" "$STAGE/logs/ioniqapp.log" 65536
-    for _af in ota-block.log precond.log remote-climate.log starkey.log sli.log autoheat.log autoproj.log bootlogo.log avatar.log fast-boot.log popup.log can-log.log latest-can-capture-tail.txt usb-run.log; do
+    for _af in ota-block.log precond.log remote-climate.log starkey.log sli.log autoheat.log autoproj.log carplay-taps.log bootlogo.log avatar.log fast-boot.log popup.log can-log.log latest-can-capture-tail.log usb-run.log; do
         append_section "$_af" "$STAGE/logs/$_af" 20480
     done
     append_section "iap2-bridge-boot.log (coexisting CarPlay)" "$STAGE/logs/iap2-bridge-boot.log" 24576
@@ -843,9 +1055,9 @@ EOF
     append_section "cpaac-run.log (coexisting AppProjection shim)" "$STAGE/logs/cpaac-run.log" 24576
     append_section "cpaac-ultra.log (coexisting CarPlay Ultra keepalive)" "$STAGE/logs/cpaac-ultra.log" 16384
     append_section "iap2vs.log (coexisting CarPlay Ultra)" "$STAGE/logs/iap2vs.log" 24576
-    append_section "dlt-ioniqapp-hmi.txt" "$STAGE/logs/dlt-ioniqapp-hmi.txt" 49152
-    append_section "dlt-can-precond.txt" "$STAGE/logs/dlt-can-precond.txt" 24576
-    append_section "kernel-and-crashes.txt" "$STAGE/logs/kernel-and-crashes.txt" 40960
+    append_section "dlt-ioniqapp-hmi.log" "$STAGE/logs/dlt-ioniqapp-hmi.log" 49152
+    append_section "dlt-can-precond.log" "$STAGE/logs/dlt-can-precond.log" 24576
+    append_section "kernel-and-crashes.log" "$STAGE/logs/kernel-and-crashes.log" 40960
 } > "$REPORT_TMP"
 
 # ---- 6. Build ioniqApp-logs.tar.gz & fsync large files to USB NAND before READY ------------
@@ -862,6 +1074,10 @@ usb_fsync "$USB/ioniqApp-bugreport.txt" "$USB/ioniqApp-logs.tar.gz" "$USB"
 _fw=$(head -n 1 "$ETC_DIR/version.txt" 2>/dev/null | tr -d '\r\n' || true)
 [ -n "$_fw" ] || _fw="unknown"
 
+_unplug="You can safely unplug this USB stick from your car now."
+[ "${COLLECT_MORE_FOLLOWS:-0}" = "1" ] && _unplug="Do NOT unplug the stick yet: addioCable is still writing its own report.
+Wait for the pop-up in the car, or for LOGS-READY.txt."
+
 cat > "$USB/IONIQAPP-LOGS-READY.txt" <<EOF
 IONIQ Tools (ioniqApp) Diagnostic Logs Ready!
 =============================================
@@ -877,7 +1093,7 @@ HOW TO SHARE YOUR LOGS:
   your GitHub Issue:
     https://github.com/LocalPaperAI/ioniqApp/issues/new/choose
 
-You can safely unplug this USB stick from your car now.
+$_unplug
 EOF
 
 usb_fsync "$USB/IONIQAPP-LOGS-READY.txt" "$USB"

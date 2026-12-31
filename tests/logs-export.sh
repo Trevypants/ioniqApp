@@ -23,6 +23,19 @@ chmod 755 "$tmp/collect_logs.sh"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 no_temp_files() { [ -z "$(find "$tmp/usb" -name '.ioniqApp-*')" ] || fail "temporary files left on the stick"; }
 
+# the phone on the hotspot, and a report of addioCable from the moment of a dropout
+cat > "$tmp/bin/wl" <<'EOF'
+#!/bin/sh
+case "$3" in
+    assoclist) echo 'assoclist 02:00:00:00:00:0A' ;;
+    rssi) [ "$4" = 02:00:00:00:00:0A ] && echo -61 ;;
+    sta_info) printf 'STA 02:00:00:00:00:0A:\n\t aid:1\n\t idle 1 seconds\n\t tx failures: 12\n' ;;
+esac
+EOF
+chmod 755 "$tmp/bin/wl"
+mkdir -p "$tmp/om/iap2"; : > "$tmp/om/iap2/no_vht"
+echo '[16:00:01 up 300] radio: phone at -72 dBm; idle 0 seconds;' > "$tmp/om/flight-recorder.log"
+
 # 1. A normal run writes all three files.
 echo v1.2.3-4-gabc1234 > "$tmp/iq/bin/version.txt"
 sh "$tmp/collect_logs.sh" "$tmp/usb" > /dev/null 2>&1 || fail "normal run"
@@ -30,9 +43,61 @@ grep -q '=== IONIQ Tools (ioniqApp) Diagnostic Summary ===' "$tmp/usb/ioniqApp-b
 grep -qx 'Version: v1.2.3-4-gabc1234' "$tmp/usb/ioniqApp-bugreport.txt" || fail "no version in the report"
 grep -qx 'Version:   v1.2.3-4-gabc1234' "$tmp/usb/IONIQAPP-LOGS-READY.txt" || fail "no version in the READY file"
 grep -q 'keepalive 1 to port 5020' "$tmp/usb/ioniqApp-bugreport.txt" || fail "no cpaac-ultra.log"
+for l in 'phone: -61 dBm' 'tx failures: 12' 'no_vht is set' 'radio: phone at -72 dBm'; do
+    grep -q -- "$l" "$tmp/usb/ioniqApp-bugreport.txt" || fail "no '$l' in the report"
+done
+if grep -q '02:00:00:00:00:0A' "$tmp/usb/ioniqApp-bugreport.txt"; then fail "address of the phone in the report"; fi
 tar -tzf "$tmp/usb/ioniqApp-logs.tar.gz" | grep -q '01-summary.txt' || fail "archive has no summary"
 [ -s "$tmp/usb/IONIQAPP-LOGS-READY.txt" ] || fail "no READY file"
 no_temp_files
+# With addioCable's report still to come, the READY file must not say that the stick can go.
+grep -q '^You can safely unplug' "$tmp/usb/IONIQAPP-LOGS-READY.txt" || fail "READY file without the last line"
+COLLECT_MORE_FOLLOWS=1 sh "$tmp/collect_logs.sh" "$tmp/usb" > /dev/null 2>&1 || fail "first of two reports"
+grep -q '^Do NOT unplug' "$tmp/usb/IONIQAPP-LOGS-READY.txt" || fail "READY file of the first of two reports"
+if grep -q 'safely unplug' "$tmp/usb/IONIQAPP-LOGS-READY.txt"; then fail "unplug too early"; fi
+
+# 1b. Problems found, above the summary: nothing on a good car, and fixed texts for what went wrong.
+cat > "$tmp/bin/pidof" <<EOF
+#!/bin/sh
+[ ! -e "$tmp/dead-\$1" ]
+EOF
+cat > "$tmp/bin/df" <<EOF
+#!/bin/sh
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted\n/dev/x 100 50 50 %s /rw_data\n' "\$(cat "$tmp/full")"
+EOF
+chmod 755 "$tmp/bin/pidof" "$tmp/bin/df"; echo '50%' > "$tmp/full"; export COLLECT_MOUNTS="$tmp/mounts"
+found() {	# the lines of the section
+    sh "$tmp/collect_logs.sh" "$tmp/usb" > /dev/null 2>&1 || fail "run for the problems"
+    sed -n '/^== Problems found ==$/,/^Only known/p' "$tmp/usb/ioniqApp-bugreport.txt" | sed '1d;$d'
+}
+[ "$(found)" = "- IONIQ Tools is not installed
+- addioCable is not installed: without it there is no wireless CarPlay or Android Auto" ] || fail "nothing installed: $(found)"
+mkdir -p "$tmp/iq/ui" "$tmp/om/iap2"; : > "$tmp/om/iap2/iap2bt"; : > "$tmp/iq/bin/ioniqappd"; : > "$tmp/iq/bin/ioniqtermd"
+for f in IoniqControlApp.qml icon_ioniq_control.png icon_ioniq_terminal.png; do echo x > "$tmp/iq/ui/$f"; done
+echo 'tmpfs /app/share/AppHomeScreen/qml_new2.0/HomeScreen/QHMI_HomeScreenMain_Advanced.qml tmpfs ro 0 0' > "$tmp/mounts"
+echo '[00:00:06] bound [new2.0] QMenuPageNoDrag.qml (via /run tmpfs, ro)' > "$tmp/ioniqapp-boot.log"
+[ "$(found)" = none ] || fail "a good car: $(found)"
+[ "$(grep -n '^== Problems found' "$tmp/usb/ioniqApp-bugreport.txt" | cut -d: -f1)" -lt "$(grep -n 'Diagnostic Summary ===' "$tmp/usb/ioniqApp-bugreport.txt" | cut -d: -f1)" ] || fail "problems are not at the top"
+: > "$tmp/mounts"; : > "$tmp/dead-ioniqappd"; rm "$tmp/iq/ui/icon_ioniq_control.png"; echo '99%' > "$tmp/full"
+cat > "$tmp/ioniqapp-boot.log" <<'EOF'
+[00:00:06 up 6.10] REFUSED [new2.0] Statusbar_main.qml: stock sha 0123 != expected 4567
+[00:00:06 up 6.10] REFUSED [new2.0] Statusbar_main.qml: stock sha 0123 != expected 4567
+[00:00:06] WARN [genesis]: on-car QML patch failed (incompatible firmware anchors) - keeping stock UI for genesis
+[00:00:06] ERROR [eco3.0] $(x)Q.qml: mount --bind from /run/ioniqapp/qml/eco3.0 failed
+[00:00:06] SELF-HEAL: boot_attempts=2 (>= 2) - skipping QML bind-mounts (stock UI preserved)
+EOF
+printf '[1970-01-01 00:00:09] DONE: x\n[1970-01-01 00:00:09] ERROR: ioniqapp/SHA256SUMS check FAILED (x) - unit untouched\n' > "$tmp/usb/IONIQAPP-INSTALL.log"
+[ "$(found)" = "- the tiles are not on the Home screen: no patched Home file is in place
+- ioniqappd is not running
+- a file is missing: ui/icon_ioniq_control.png (install again)
+- Statusbar_main.qml (theme new2.0) stayed stock: the file of the car is not the one that was patched
+- theme genesis stayed stock: its files do not match any that the patch knows
+- xQ.qml (theme eco3.0) stayed stock: it could not be put in place
+- the Home screen did not stay up in the last boots, or they were very short: this boot has the stock Home screen
+- the last install from this stick was refused, see IONIQAPP-INSTALL.log
+- the storage of the app is 99% full" ] || fail "problems: $(found)"
+echo '[1970-01-01 00:00:09] DONE: x' >> "$tmp/usb/IONIQAPP-INSTALL.log"; if found | grep -q refused; then fail "an old refused install"; fi
+rm -f "$tmp/usb/IONIQAPP-INSTALL.log" "$tmp/ioniqapp-boot.log" "$tmp/bin/pidof" "$tmp/bin/df"; rm -rf "$tmp/om" "$tmp/iq/ui"
 
 # 2. SIGTERM (ioniqappd's timeout) ends the run and leaves the earlier report alone.
 rm -f "$tmp/usb/IONIQAPP-LOGS-READY.txt"
@@ -131,7 +196,26 @@ case "$out" in
     *) fail "stale lock recovery failed: $out" ;;
 esac
 [ ! -d "$IONIQ_USB_EXPORT_LOCK" ] || fail "lock left behind after stale recovery"
-grep -q -- '--fsync .*ioniq-can-.*sample.txt' "$tmp/fsync.calls" || fail "CAN capture export was not fsynced via ioniq-qmlpatch --fsync"
+grep -q -- '--fsync .*ioniq-can/sample.txt' "$tmp/fsync.calls" || fail "CAN capture export was not fsynced via ioniq-qmlpatch --fsync"
+
+# A capture that is on the stick already is not written again, one that has grown or is missing there is
+export_again() (
+    BIN_DIR="$tmp/ctl"; LOG_DIR="$tmp/iq/logs"; IQ_EXTRA=""; BASE="$tmp/iq"
+    find_writable_usb() { echo "$tmp/usb"; }
+    helper_path() { case "$1" in (collect_logs.sh|ioniq-qmlpatch) echo "$tmp/ctl/$1" ;; (*) echo /nonexistent ;; esac; }
+    msg() { echo "$1"; }
+    log() { :; }
+    . "$tmp/export.sh"
+    cmd_logs_export > /dev/null
+)
+can="$tmp/usb/ioniq-can/sample.txt"
+export_again; echo mark > "$can"; export_again
+[ "$(cat "$can")" = mark ] || fail "a capture that is on the stick was written again"
+echo '12:00:09  RX   0x2FC  01' >> "$tmp/iq/logs/can/sample.txt"; export_again
+grep -q '^12:00:09' "$can" || fail "a capture that has grown was not written again"
+rm -f "$can"; export_again; [ -s "$can" ] || fail "a missing capture was not written again"
+echo v9.9.9 > "$tmp/iq/bin/version.txt"; echo mark > "$can"; export_again
+[ "$(cat "$can")" != mark ] || fail "a capture filtered by another version was kept"
 
 # Live holder blocks concurrent cmd_logs_export until released
 mkdir -p "$IONIQ_USB_EXPORT_LOCK"

@@ -6,6 +6,8 @@
  * keeps one line per finished drive in drives.csv.
  * Frames only pile up in the kernel queue while this process sleeps; it wakes once per 1-2 s
  * to drain them, and waits on the socket itself while the car's bus is silent.
+ *
+ * "drive" is a second, separate process for every kind of car: see ioniq-drivedata.h.
  */
 #define _GNU_SOURCE
 
@@ -462,6 +464,8 @@ typedef struct {
     char lang[8];
     int service_km;
     int drives;            /* keep the drive history (DRIVE_LOG=on) */
+    double price;          /* of a litre of fuel, 0 = not set */
+    char cur[4];
     int hd, tl[6];
 } Conf;
 
@@ -525,6 +529,16 @@ static void settings_parse(Conf *c, const char *text) {
     if (get_key(text, "SERVICE_KM", 1, b, sizeof(b)) &&
         (!strcmp(b, "500") || !strcmp(b, "1000") || !strcmp(b, "2000"))) c->service_km = atoi(b);
     c->drives = get_key(text, "DRIVE_LOG", 1, b, sizeof(b)) && !strcmp(b, "on");
+    /* "6.49:PLN", for the drive data */
+    c->price = 0;
+    if (get_key(text, "FUEL_PRICE", 1, b, sizeof(b))) {
+        size_t n = strcspn(b, ":");
+        if (n > 0 && n <= 6 && strspn(b, "0123456789.") == n && strlen(b + n) == 4 &&
+            strspn(b + n + 1, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") == 3) {
+            memcpy(c->cur, b + n + 1, 4);
+            c->price = strtod(b, NULL);
+        }
+    }
 }
 
 static void settings_reload(Conf *c) {
@@ -664,7 +678,15 @@ static int box_scan(int bfd, Conf *c) {
  * Frame source: SocketCAN, or a text file for tests (IONIQ_CARINFO_REPLAY)
  * ============================================================================ */
 
+typedef void (*Sink)(void *ctx, int bus, uint32_t id, int dlc, const uint8_t *d, int64_t t);
+
 typedef struct {
+    const uint32_t *ids;
+    int nids;
+    int stamps;            /* give the sink the time a frame arrived, not the time it was read */
+    int64_t last;          /* newest time given to the sink */
+    Sink sink;
+    void *ctx;
     const char *replay;
     int fd;
     int64_t retry_at, backoff;
@@ -684,7 +706,7 @@ static int bus_of(const char *name) {
 }
 
 /* "can1 316 05 1a 48 0d 1a 14 00 7f" */
-static int replay_line(Model *m, const char *s, int64_t now) {
+static int replay_line(Sink sink, void *ctx, const char *s, int64_t now) {
     char ifn[8];
     unsigned id, b;
     int used = 0, dlc = 0;
@@ -697,35 +719,36 @@ static int replay_line(Model *m, const char *s, int64_t now) {
         d[dlc++] = (uint8_t)b;
         used = k;
     }
-    model_frame(m, bus_of(ifn), id, dlc, d, now);
+    sink(ctx, bus_of(ifn), id, dlc, d, now);
     return 1;
 }
 
 #ifdef __linux__
-static int can_open(void) {
-    static const uint32_t ids[] = { 0x316, 0x15F, 0x329, 0x545, 0x50C, 0x383, 0x111, 0x56E, 0x1D5 };
-    enum { N = sizeof(ids) / sizeof(ids[0]) };
+static int can_open(const Source *src) {
+    enum { N = 16 };
     int s = socket(PF_CAN, SOCK_RAW | SOCK_NONBLOCK | SOCK_CLOEXEC, CAN_RAW);
     if (s < 0) return -1;
-    int rcvbuf = 262144;
+    int rcvbuf = src->stamps ? 1048576 : 262144;   /* the drive data has frames every 10-20 ms */
     if (setsockopt(s, SOL_SOCKET, SO_RCVBUFFORCE, &rcvbuf, sizeof(rcvbuf)) != 0)
         (void)setsockopt(s, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
 
     /* No CAN_EFF_FLAG in the mask: can0 frames may carry it on 11-bit ids */
     struct can_filter flt[N];
-    for (int i = 0; i < N; i++) {
-        flt[i].can_id = ids[i];
+    int n = src->nids < N ? src->nids : N, on = 1;
+    for (int i = 0; i < n; i++) {
+        flt[i].can_id = src->ids[i];
         flt[i].can_mask = CAN_EFF_MASK | CAN_RTR_FLAG;
     }
     struct sockaddr_can addr;
     memset(&addr, 0, sizeof(addr));
     addr.can_family = AF_CAN;
     addr.can_ifindex = 0;   /* all interfaces, also ones that appear later */
-    if (setsockopt(s, SOL_CAN_RAW, CAN_RAW_FILTER, flt, sizeof(flt)) != 0 ||
+    if (setsockopt(s, SOL_CAN_RAW, CAN_RAW_FILTER, flt, (socklen_t)(n * (int)sizeof(flt[0]))) != 0 ||
         bind(s, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
         close(s);
         return -1;
     }
+    if (src->stamps) (void)setsockopt(s, SOL_SOCKET, SO_TIMESTAMP, &on, sizeof(on));
     return s;
 }
 
@@ -744,39 +767,69 @@ static void retry_later(Source *s, int64_t now) {
     s->backoff = s->backoff == 0 ? 1000 : s->backoff < 30000 ? s->backoff * 2 : 60000;
     s->retry_at = now + s->backoff;
 }
+
+/* When the frame arrived, on the clock of now_ms(). The kernel uses the wall clock, which jumps when the GPS time
+ * comes in: a time that cannot be right becomes the time of the frame before. */
+static int64_t frame_time(Source *s, struct msghdr *mh, int64_t real_off, int64_t now) {
+    int64_t t = now;
+    for (struct cmsghdr *c = CMSG_FIRSTHDR(mh); s->stamps && c; c = CMSG_NXTHDR(mh, c)) {
+        struct timeval tv;
+        if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_TIMESTAMP) continue;
+        memcpy(&tv, CMSG_DATA(c), sizeof(tv));
+        t = (int64_t)tv.tv_sec * 1000LL + tv.tv_usec / 1000 - real_off;
+        if (t > now + 200 || t < now - 30000) t = s->last;
+    }
+    if (t < s->last) t = s->last;
+    s->last = t;
+    return t;
+}
 #endif
 
 /* Reads everything queued. Returns the number of frames. */
-static int source_drain(Source *s, Model *m, int64_t now) {
+static int source_drain(Source *s, int64_t now) {
     int n = 0;
     if (s->replay) {
         /* The file is the bus right now: read again on every pass, empty = silent */
         char buf[128];
         FILE *f = fopen(s->replay, "r");
-        while (f && n < DRAIN_MAX && fgets(buf, sizeof(buf), f)) n += replay_line(m, buf, now);
+        while (f && n < DRAIN_MAX && fgets(buf, sizeof(buf), f)) n += replay_line(s->sink, s->ctx, buf, now);
         if (f) fclose(f);
         return n;
     }
 #ifdef __linux__
     if (s->fd < 0) {
         if (now < s->retry_at) return 0;
-        s->fd = can_open();
+        s->fd = can_open(s);
         if (s->fd < 0) {
             retry_later(s, now);
             return 0;
         }
     }
+    struct timespec real;
+    clock_gettime(CLOCK_REALTIME, &real);
+    int64_t real_off = (int64_t)real.tv_sec * 1000LL + real.tv_nsec / 1000000L - now_ms();
     while (n < DRAIN_MAX) {
         struct can_frame cf;
         struct sockaddr_can src;
-        socklen_t sl = sizeof(src);
-        ssize_t r = recvfrom(s->fd, &cf, sizeof(cf), 0, (struct sockaddr *)&src, &sl);
+        struct iovec iov = { &cf, sizeof(cf) };
+        union { char b[128]; struct cmsghdr align; } ctl;
+        struct msghdr mh;
+        memset(&mh, 0, sizeof(mh));
+        mh.msg_name = &src;
+        mh.msg_namelen = sizeof(src);
+        mh.msg_iov = &iov;
+        mh.msg_iovlen = 1;
+        if (s->stamps) {
+            mh.msg_control = ctl.b;
+            mh.msg_controllen = sizeof(ctl.b);
+        }
+        ssize_t r = recvmsg(s->fd, &mh, 0);
         if (r == (ssize_t)sizeof(cf)) {
             n++;
             s->backoff = 0;
             if (!(cf.can_id & (CAN_RTR_FLAG | CAN_ERR_FLAG)))
-                model_frame(m, if_bus(s, src.can_ifindex), cf.can_id,
-                            cf.can_dlc <= 8 ? cf.can_dlc : 8, cf.data, now);
+                s->sink(s->ctx, if_bus(s, src.can_ifindex), cf.can_id,
+                        cf.can_dlc <= 8 ? cf.can_dlc : 8, cf.data, s->stamps ? frame_time(s, &mh, real_off, now) : now);
             continue;
         }
         if (r < 0 && errno == EINTR) continue;
@@ -1055,16 +1108,24 @@ static void state_save(const Model *m, char *saved, size_t cap) {
     if (write_base("carinfo.state", text) == 0) snprintf(saved, cap, "%s", text);
 }
 
-static int cmd_run(void) {
-    static Model m;
-    static DriveLog drives;
-    Source src;
-    Conf conf;
-    char saved[512], buf[2048];
+static const uint32_t model_ids[] = { 0x316, 0x15F, 0x329, 0x545, 0x50C, 0x383, 0x111, 0x56E, 0x1D5 };
+
+static void model_sink(void *ctx, int bus, uint32_t id, int dlc, const uint8_t *d, int64_t t) {
+    model_frame(ctx, bus, id, dlc, d, t);
+}
+
+static void model_source(Source *s, Model *m) {
+    source_init(s);
+    s->ids = model_ids;
+    s->nids = sizeof(model_ids) / sizeof(model_ids[0]);
+    s->sink = model_sink;
+    s->ctx = m;
+}
+
+/* TERM and INT only get through while the process sleeps in nap() */
+static void catch_signals(void) {
     sigset_t block;
     struct sigaction sa;
-    pid_t child = 0;
-
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = on_term;
     sigemptyset(&sa.sa_mask);
@@ -1076,25 +1137,37 @@ static int cmd_run(void) {
     sigaction(SIGINT, &sa, NULL);
     signal(SIGHUP, SIG_IGN);
     signal(SIGPIPE, SIG_IGN);
+}
 
+#include "ioniq-drivedata.h"
+
+static int cmd_run(void) {
+    static Model m;
+    static DriveLog drives;
+    Source src;
+    Conf conf;
+    char saved[512], buf[2048];
+    pid_t child = 0;
+
+    catch_signals();
     int64_t now = now_ms(), prev = now, seen_t = NEVER, saved_t = now - SAVE_EVERY_MS + FIRST_SAVE_MS;
     long seq = (long)(now / 1000);   /* at most one line a second, so a restart never repeats a number */
     int shown = 1;                   /* start with an idle line */
     int woke = 0;
     model_init(&m, now);
-    source_init(&src);
+    model_source(&src, &m);
     load_all(&m, &conf, saved, sizeof(saved));
 
     while (!g_stop) {
         now = now_ms();
         model_begin(&m, now);
-        int n = source_drain(&src, &m, now);
+        int n = source_drain(&src, now);
         int64_t fit = n > 0 ? (now - prev) * DRAIN_SAFE / n : LLONG_MAX;
         if (n > DRAIN_SAFE) {
             /* The queue may have been full, and then the kernel dropped the newest: look again */
             (void)nap(-1, 120);
             now = now_ms();
-            (void)source_drain(&src, &m, now);
+            (void)source_drain(&src, now);
         }
         prev = now;
         int stopped = model_end(&m, now);
@@ -1151,12 +1224,12 @@ static int cmd_once(void) {
     int64_t now = now_ms(), end = now + 3000;
     model_init(&m, now - STALE_MS);
     m.last_tick = now;
-    source_init(&src);
+    model_source(&src, &m);
     load_all(&m, &conf, saved, sizeof(saved));
     do {
         now = now_ms();
         model_begin(&m, now);
-        (void)source_drain(&src, &m, now);
+        (void)source_drain(&src, now);
         (void)model_end(&m, now);
         (void)nap(-1, 250);
     } while (now < end);
@@ -1184,7 +1257,7 @@ static int pass(Model *m, int64_t now, ...) {
     const char *f;
     model_begin(m, now);
     va_start(ap, now);
-    while ((f = va_arg(ap, const char *)) != NULL) (void)replay_line(m, f, now);
+    while ((f = va_arg(ap, const char *)) != NULL) (void)replay_line(model_sink, m, f, now);
     va_end(ap);
     return model_end(m, now);
 }
@@ -1683,9 +1756,275 @@ static int test_drives(void) {
     return 0;
 }
 
+/* ---- drive data: a made-up car, one frame of each kind every 20 ms ---- */
+
+typedef struct {
+    Dd d;
+    int64_t t;
+    double v, a;               /* km/h, m/s2 */
+    double tilt, side;         /* what the sensor shows on top */
+    double turn;               /* deg/s */
+    double rpm, flow;          /* flow is raw, < 0 = no frame */
+    int spin;                  /* the front wheels turn faster */
+    int step;                  /* ms between two frames */
+} Car;
+
+static void car_put(Car *c, int64_t t) {
+    uint8_t b[8];
+    uint64_t f = (uint64_t)lround((c->v / 3.6 * c->turn * M_PI / 180 + c->side + 10.23) * 100) |
+                 (uint64_t)lround((c->a + c->tilt + 10.23) * 100) << 13 | (uint64_t)lround((c->turn + 40.95) * 100) << 40;
+    for (int i = 0; i < 8; i++) b[i] = (uint8_t)(f >> 8 * i);
+    dd_frame(&c->d, 1, 0x220, 8, b, t);
+    for (int i = 0; i < 4; i++) {
+        unsigned w = (unsigned)lround((c->v + (i < 2 ? c->spin : 0)) * 32) | (unsigned)(i & 3) << 14;   /* counter on top */
+        b[2 * i] = (uint8_t)w;
+        b[2 * i + 1] = (uint8_t)(w >> 8);
+    }
+    dd_frame(&c->d, 1, 0x386, 8, b, t);
+    memset(b, 0, sizeof(b));
+    b[2] = (uint8_t)lround(c->rpm * 4);
+    b[3] = (uint8_t)(lround(c->rpm * 4) >> 8);
+    dd_frame(&c->d, 1, 0x316, 8, b, t);
+    if (c->flow < 0) return;
+    b[0] = (uint8_t)lround(c->flow);
+    b[1] = (uint8_t)(lround(c->flow) >> 8);
+    dd_frame(&c->d, 1, 0x200, 6, b, t);
+}
+
+static void car_go(Car *c, double a, double sec) {
+    c->a = a;
+    for (int i = 0; i < (int)lround(sec * 1000 / c->step); i++) {
+        c->t += c->step;
+        c->v += a * 3.6 * c->step / 1000;
+        if (c->v <= 0) c->v = c->a = 0;
+        car_put(c, c->t);
+    }
+}
+
+static void car_new(Car *c, int fuel) {
+    memset(c, 0, sizeof(*c));
+    dd_init(&c->d, fuel);
+    c->t = 100000;
+    c->step = 20;
+    c->rpm = 800;
+    c->flow = -1;
+}
+
+static const char *car_says(Car *c, const char *key) {
+    static char text[512], v[24];
+    static Conf conf;
+    conf_init(&conf);
+    conf.price = 6.5;
+    strcpy(conf.cur, "PLN");
+    dd_format(&c->d, &conf, c->t, text, sizeof(text));
+    return get_key(text, key, 0, v, sizeof(v)) ? v : "-";
+}
+#define SAYS(key, want) do { if (strcmp(car_says(&c, key), want) != 0) { \
+        fprintf(stderr, "SELFTEST FAIL (%s:%d): %s is %s, not %s\n", __FILE__, __LINE__, key, car_says(&c, key), want); \
+        return 1; \
+    } } while (0)
+
+static int test_drive(void) {
+    static Car c;
+    Dd *d = &c.d;
+
+    /* Bytes to values: a wrong place or scale in the decoder fails here. Worked out by hand from the tables */
+    dd_init(d, 1);
+    dd_frame(d, 1, 0x220, 8, (const uint8_t *)"\x63\x64\xa5\xfa\x00\xc7\x10\x00", 1000);
+    CHECK(near(d->lat, 1.0) && near(d->lon, 3.0) && near(d->bar, 25.0) && near(d->yaw, 2.0), "0x220");
+    dd_frame(d, 1, 0x386, 8, (const uint8_t *)"\x40\x06\x40\x46\x60\x86\x60\xc6", 1000);
+    CHECK(near(d->wheel[0], 50) && near(d->wheel[1], 50) && near(d->wheel[2], 51) && near(d->wheel[3], 51) && near(d->v, 50), "0x386");
+    dd_frame(d, 1, 0x2B0, 5, (const uint8_t *)"\x9c\xff\x00\x07\x00", 1000);
+    CHECK(near(d->steer, -10.0), "0x2B0");
+    dd_frame(d, 1, 0x316, 8, (const uint8_t *)"\x05\x16\x40\x11\x16\x14\x00\x7f", 1000);
+    dd_frame(d, 1, 0x200, 6, (const uint8_t *)"\xe8\x03\x00\x00\x00\x00", 1000);
+    CHECK(near(d->rpm, 1104) && near(d->flow, 12.8), "0x200");
+    /* Not measured, cut off, or on the other bus: nothing changes */
+    dd_frame(d, 1, 0x386, 8, (const uint8_t *)"\xff\x3f\xff\x3f\xff\x3f\xff\x3f", 1020);
+    dd_frame(d, 1, 0x386, 6, (const uint8_t *)"\0\0\0\0\0\0\0\0", 1020);
+    dd_frame(d, 0, 0x2B0, 5, (const uint8_t *)"\0\0\0\0\0", 1020);
+    dd_frame(d, 1, 0x220, 8, (const uint8_t *)"\xff\xff\xff\xff\xff\xff\xff\xff", 1020);
+    dd_frame(d, 1, 0x220, 8, (const uint8_t *)"\0\0\0\0\0\0\0\0", 1020);
+    CHECK(near(d->v, 50) && d->spd_t == 1000 && near(d->lon, 3.0) && d->dyn_t == 1000 && near(d->steer, -10), "unusable frames");
+
+    /* Standing on a slope with a sensor that is not at zero, then 5 m/s2 up to 126 km/h: 100 / 3.6 / 5 = 5.56 s */
+    car_new(&c, 1);
+    c.tilt = 0.39;
+    c.side = 0.2;
+    SAYS("ax", "-");
+    SAYS("t100", "-");
+    SAYS("brakes", "-");
+    car_go(&c, 0, 5);
+    SAYS("ax", "0.0");
+    SAYS("ay", "0.0");
+    SAYS("axmax", "-");
+    car_go(&c, 5, 7);
+    SAYS("ax", "5.0");
+    SAYS("t100", "5.6");
+    SAYS("t80120", "2.2");
+    SAYS("axmax", "5.0");
+    SAYS("accels", "1");
+    SAYS("brakes", "0");
+    /* Straight on for a while, a left turn of 10 deg/s, a hard stop */
+    car_go(&c, 0, 60);
+    SAYS("ax", "0.0");
+    c.turn = 10;
+    car_go(&c, 0, 2);
+    CHECK(fabs(atof(car_says(&c, "ay")) - c.v / 3.6 * 10 * M_PI / 180) < 0.2, "ay in a turn");
+    c.turn = 0;
+    car_go(&c, 0, 2);
+    car_go(&c, -8, 6);
+    SAYS("brakes", "1");
+    CHECK(fabs(atof(car_says(&c, "axmin")) + 8) < 0.3 && fabs(atof(car_says(&c, "ax"))) < 0.3, "axmin");
+    /* The next drive starts at zero, a short stop does not */
+    c.rpm = 0;
+    c.t += 500000;
+    car_go(&c, 0, 2);
+    car_go(&c, 1, 3);
+    SAYS("t100", "5.6");
+    car_go(&c, -3, 4);
+    c.t += 700000;
+    car_go(&c, 0, 2);
+    SAYS("t100", "5.6");
+    car_go(&c, 1, 3);
+    SAYS("t100", "-");
+    SAYS("brakes", "0");
+
+    /* No standstill before it, or only a moment: no time */
+    car_new(&c, 0);
+    car_go(&c, 2, 3);
+    car_go(&c, 5, 6);
+    SAYS("t100", "-");
+    SAYS("t80120", "2.2");
+    car_new(&c, 0);
+    c.v = 20;
+    car_go(&c, -5, 1.6);
+    car_go(&c, 5, 6);
+    SAYS("t100", "-");
+    /* Given up at 60 and tried again: still no time, and not one that counts from the first start */
+    car_new(&c, 0);
+    car_go(&c, 0, 3);
+    car_go(&c, 5, 3.4);
+    car_go(&c, -2, 2);
+    car_go(&c, 5, 6);
+    SAYS("t100", "-");
+    /* A gear change costs a little speed, that is part of it */
+    car_new(&c, 0);
+    car_go(&c, 0, 3);
+    car_go(&c, 5, 3);
+    car_go(&c, -1, 0.3);
+    car_go(&c, 5, 3);
+    SAYS("t100", "5.9");
+    /* In traffic: 31 s */
+    car_new(&c, 0);
+    car_go(&c, 0, 3);
+    car_go(&c, 0.89, 33);
+    SAYS("t100", "-");
+    /* Frames lost for 0.4 s: fine. For a second: no time, and nothing hard is counted */
+    car_new(&c, 0);
+    car_go(&c, 0, 3);
+    car_go(&c, 5, 2);
+    c.t += 400;
+    c.v += 5 * 3.6 * 0.4;
+    car_go(&c, 5, 4);
+    SAYS("t100", "5.6");
+    car_new(&c, 0);
+    car_go(&c, 0, 3);
+    car_go(&c, 5, 2);
+    c.t += 1000;
+    c.v += 5 * 3.6;
+    car_go(&c, 5, 3);
+    SAYS("t100", "-");
+    /* Only five frames a second, and the start is halfway between two of them */
+    car_new(&c, 0);
+    c.step = 200;
+    car_go(&c, 0, 5);
+    c.v = -1.8;
+    car_go(&c, 5, 6);
+    SAYS("t100", "5.6");
+    /* The front wheels spin: the speed of the car counts */
+    car_new(&c, 0);
+    car_go(&c, 0, 3);
+    c.spin = 15;
+    car_go(&c, 5, 6);
+    SAYS("t100", "5.6");
+    /* One impossible speed in between */
+    car_new(&c, 0);
+    car_go(&c, 0, 3);
+    car_go(&c, 5, 2);
+    dd_frame(d, 1, 0x386, 8, (const uint8_t *)"\0\x20\0\x20\0\x20\0\x20", c.t + 10);
+    car_go(&c, 5, 4);
+    SAYS("t100", "5.6");
+    /* A pothole is no hard braking */
+    car_go(&c, 0, 5);
+    car_go(&c, -9, 0.06);
+    car_go(&c, 0, 1);
+    SAYS("brakes", "0");
+
+    /* Fuel: 100 raw = 1.28 ml/s = 4.608 l/h; at 72 km/h 6.4 l/100 km; 600 s = 0.768 l */
+    car_new(&c, 1);
+    c.flow = 100;
+    car_go(&c, 0, 5);
+    SAYS("lh", "4.6");
+    SAYS("l100", "-");
+    car_go(&c, 4, 5);
+    d->ml = 0;
+    car_go(&c, 0, 600);
+    SAYS("lh", "4.6");
+    SAYS("l100", "6.4");
+    SAYS("trip_l", "0.77");
+    SAYS("trip_cost", "4.99");
+    SAYS("cur", "PLN");
+    /* A hole is not filled up */
+    double ml = d->ml;
+    c.t += 60000;
+    car_go(&c, 0, 1);
+    CHECK(fabs(d->ml - ml - 1.28) < 0.06, "fuel in a hole");
+    /* Stop-start: the engine stops, whatever 0x200 says */
+    car_go(&c, -4, 6);
+    ml = d->ml;
+    c.rpm = 0;
+    car_go(&c, 0, 30);
+    SAYS("lh", "0.0");
+    CHECK(d->ml - ml < 0.1, "fuel with the engine off");
+    /* Old values are not "now"; the drive stays */
+    c.t += 3000;
+    SAYS("lh", "-");
+    SAYS("ax", "-");
+    CHECK(atof(car_says(&c, "trip_l")) > 0.7, "litres stay");
+
+    /* An electric car: 0x200 is something else. Not told that it is a petrol car, or told so by mistake */
+    for (int fuel = 0; fuel < 2; fuel++) {
+        car_new(&c, fuel);
+        c.flow = 0x2804;
+        car_go(&c, 0, 5);
+        car_go(&c, 3, 10);
+        SAYS("lh", "-");
+        SAYS("l100", "-");
+        SAYS("trip_l", "-");
+        SAYS("trip_cost", "-");
+        CHECK(atof(car_says(&c, "t100")) > 9, "the rest works");
+    }
+    return 0;
+}
+
+static int test_price(void) {
+    static const char *const bad[] = { "", "FUEL_PRICE=6.49\n", "FUEL_PRICE=:PLN\n", "FUEL_PRICE=6.49:pln\n", "FUEL_PRICE=6.49:PLNX\n",
+                                       "FUEL_PRICE=1e3:PLN\n", "FUEL_PRICE=1234.56:PLN\n", "FUEL_PRICE=-1:PLN\n" };
+    Conf c;
+    conf_init(&c);
+    settings_parse(&c, "LANG=pl\nFUEL_PRICE=6.49:PLN\n");
+    CHECK(near(c.price, 6.49) && strcmp(c.cur, "PLN") == 0, "price");
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        settings_parse(&c, bad[i]);
+        CHECK(c.price == 0, bad[i]);
+    }
+    return 0;
+}
+
 static int run_selftest(void) {
     char dir[PATH_MAX], p[PATH_MAX + 16];
-    if (test_model() || test_service() || test_choices()) return 1;
+    if (test_model() || test_service() || test_choices() || test_price() || test_drive()) return 1;
     snprintf(dir, sizeof(dir), "%s/carinfo.XXXXXX", env_or("TMPDIR", "/tmp"));
     CHECK(mkdtemp(dir) != NULL, "mkdtemp");
     int rc = test_files(dir) || test_drives();
@@ -1704,7 +2043,11 @@ int main(int argc, char **argv) {
     const char *cmd = argc > 1 ? argv[1] : "";
     if (strcmp(cmd, "run") == 0) return cmd_run();
     if (strcmp(cmd, "once") == 0) return cmd_once();
+    /* "fuel" = the caller knows that this is a petrol car */
+    int fuel = argc > 2 && strcmp(argv[2], "fuel") == 0;
+    if (strcmp(cmd, "drive") == 0) return cmd_drive(fuel);
+    if (strcmp(cmd, "drive-once") == 0) return cmd_drive_once(fuel);
     if (strcmp(cmd, "--selftest") == 0) return run_selftest();
-    fprintf(stderr, "Usage: %s {run|once|--selftest}\n", argv[0]);
+    fprintf(stderr, "Usage: %s {run|once|drive [fuel]|drive-once [fuel]|--selftest}\n", argv[0]);
     return 2;
 }

@@ -22,11 +22,12 @@ if ! mkdir -p "$BASE" 2>/dev/null || [ ! -w "$BASE" ]; then
     BASE=/tmp/ioniqapp-data
     mkdir -p "$BASE" 2>/dev/null || true
 fi
-RUNDIR=/run/ioniqapp
+RUNDIR=${IONIQAPP_RUNDIR:-/run/ioniqapp}
 mkdir -p "$RUNDIR" 2>/dev/null || RUNDIR=/tmp
 
 DLT=${IONIQAPP_DLTDIR:-/log_data/dltlog}
 BR=${IONIQAPP_BRIDGE_RUN:-/run/iap2bt}
+OM_DIR=${IONIQAPP_OM_DIR:-/rw_data/om}
 T=${IONIQ_EVSTATS_TMP:-/tmp/ioniq_evstats}
 B=${IONIQ_PANELBOX:-/tmp/ioniq_panel}
 PIDF="$T/pid"
@@ -71,8 +72,169 @@ bridge_vals() {
     done
 }
 
+# Active CarPlay / Android Auto route ETA written by iap2bt to /run/iap2bt/nav-eta:
+#   ns=<eta_secs> nd=<dist_meters> nchg=<0|1> nkw=<kw> nts=<unix_epoch_secs>
+nav_eta_vals() {
+    _nf="$BR/nav-eta"
+    [ -s "$_nf" ] || return 0
+    _nl=""
+    read -r _nl < "$_nf" 2>/dev/null || return 0
+    _ns=""; _nd=""; _nchg=""; _nkw=""; _nts=""
+    for _tok in $_nl; do
+        _k=${_tok%%=*}
+        _v=${_tok#*=}
+        [ "$_k" != "$_tok" ] || continue
+        case "$_k" in
+            ns)
+                case "$_v" in ''|*[!0-9]*) ;; *) _ns=$(printf '%s' "$_v" | sed 's/^0*\([0-9]\)/\1/') ;; esac
+                ;;
+            nd)
+                case "$_v" in ''|*[!0-9]*) ;; *) _nd=$(printf '%s' "$_v" | sed 's/^0*\([0-9]\)/\1/') ;; esac
+                ;;
+            nchg)
+                case "$_v" in 0|1) _nchg="$_v" ;; esac
+                ;;
+            nkw)
+                case "$_v" in ''|*[!0-9.]*) ;; *) _nkw="$_v" ;; esac
+                ;;
+            nts)
+                case "$_v" in ''|*[!0-9]*) ;; *) _nts=$(printf '%s' "$_v" | sed 's/^0*\([0-9]\)/\1/') ;; esac
+                ;;
+        esac
+    done
+    [ -n "$_ns" ] || return 0
+    if [ -n "$_nts" ] && [ "$_nts" != "0" ]; then
+        _now=$(date +%s 2>/dev/null || echo 0)
+        case "$_now" in ''|*[!0-9]*) _now=0 ;; esac
+        if [ "$_now" -gt 0 ]; then
+            _age=$((_now - _nts))
+            # Allow up to 300 s between CarPlay/AA updates (ABRP has ~52 s silences between 0x5201 updates;
+            # iap2bt unlinks /run/iap2bt/nav-eta immediately on route cancel or disconnect).
+            if [ "$_age" -gt 300 ]; then
+                return 0
+            fi
+            if [ "$_age" -gt 0 ]; then
+                _ns=$((_ns - _age))
+                [ "$_ns" -lt 0 ] && _ns=0
+            fi
+        fi
+    fi
+    printf ' ns=%s' "$_ns"
+    [ -n "$_nd" ] && printf ' nd=%s' "$_nd"
+    [ -n "$_nchg" ] && printf ' nchg=%s' "$_nchg"
+    [ -n "$_nkw" ] && printf ' nkw=%s' "$_nkw"
+}
+
+# Live DC / HPC fast-charging telemetry from passive can1 probe (ioniq-autoheat evchg) or test drop file
+# Only runs while the car is charging (chg=1 / dc=1), with 2 s cache and live EVSE/BMS limits.
+dc_can1_vals() {
+    _line=$1
+    _is_chg=0
+    _is_dc=0
+    case " $_line " in
+        *" chg=1 "*) _is_chg=1 ;;
+    esac
+    case " $_line " in
+        *" dc=1 "*) _is_dc=1 ;;
+    esac
+    if [ -s "$BR/ev-dc" ]; then
+        _dcl=$(tr -d '\r\n' < "$BR/ev-dc" 2>/dev/null || echo "")
+        [ -n "$_dcl" ] && printf ' %s' "$_dcl"
+        return 0
+    fi
+    if [ "$_is_chg" != "1" ] && [ "$_is_dc" != "1" ]; then
+        rm -f "$T/evchg.cache" "$T/evchg.emax" 2>/dev/null || true
+        return 0
+    fi
+    _now=$(date +%s 2>/dev/null || echo 0)
+    _cached=""
+    if [ -s "$T/evchg.cache" ]; then
+        _cts=$(sed -n '1p' "$T/evchg.cache" 2>/dev/null || echo 0)
+        case "$_cts" in ''|*[!0-9]*) _cts=0 ;; esac
+        if [ "$_now" -gt 0 ] && [ $((_now - _cts)) -lt 2 ]; then
+            _cached=$(sed -n '2p' "$T/evchg.cache" 2>/dev/null || echo "")
+        fi
+    fi
+    if [ -z "$_cached" ]; then
+        _ah="${IONIQAPP_AUTOHEAT_BIN:-$BASE/bin/ioniq-autoheat}"
+        [ -x "$_ah" ] || _ah="${0%/*}/ioniq-autoheat"
+        if [ -x "$_ah" ] && [ "${IONIQAPP_MOCK:-0}" != "1" ]; then
+            _cached=$("$_ah" evchg 450 2>/dev/null | sed -n '1p' || echo "")
+            printf '%s\n%s\n' "$_now" "$_cached" > "$T/evchg.cache" 2>/dev/null || true
+        fi
+    fi
+    [ -n "$_cached" ] || return 0
+    printf ' %s' "$_cached"
+}
+
+# Net power into the battery (kW) of the last can1 probe, empty when it is older than 15 s
+net_kw() {
+    _cts=$(sed -n '1p' "$T/evchg.cache" 2>/dev/null || echo "")
+    case "$_cts" in ''|*[!0-9]*) return 0 ;; esac
+    [ $(($(date +%s) - _cts)) -lt 15 ] || return 0
+    sed -n '2s/.*pnet=\([0-9.]*\).*/\1/p' "$T/evchg.cache" 2>/dev/null
+}
+
+# Preconditioning live state + configured BMS minimum SoC floor
+precond_vals() {
+    _pcon=0
+    _pcel=0
+    if [ -s "$RUNDIR/precond.pid" ]; then
+        _pp=$(tr -d '\r\n ' < "$RUNDIR/precond.pid" 2>/dev/null || echo "")
+        case "$_pp" in
+            ''|*[!0-9]*) _pp="" ;;
+        esac
+        if [ -n "$_pp" ] && kill -0 "$_pp" 2>/dev/null; then
+            if [ ! -r "/proc/$_pp/cmdline" ] || grep -q 'ioniq-precond' "/proc/$_pp/cmdline" 2>/dev/null; then
+                _pcon=1
+                if [ -s "$RUNDIR/precond.ts" ]; then
+                    _pts=$(tr -d '\r\n ' < "$RUNDIR/precond.ts" 2>/dev/null || echo "")
+                    _pts=$(printf '%s' "$_pts" | sed 's/^0*\([0-9]\)/\1/')
+                    case "$_pts" in
+                        ''|*[!0-9]*) ;;
+                        *)
+                            _now=$(date +%s 2>/dev/null || echo 0)
+                            case "$_now" in
+                                ''|*[!0-9]*) ;;
+                                *)
+                                    _pcmax=1800
+                                    if [ -s "$RUNDIR/precond.max_s" ]; then
+                                        _pmv=$(tr -d '\r\n ' < "$RUNDIR/precond.max_s" 2>/dev/null || echo "")
+                                        case "$_pmv" in 1800|2700|3600) _pcmax="$_pmv" ;; esac
+                                    fi
+                                    _pcel=$((_now - _pts))
+                                    [ "$_pcel" -lt 0 ] && _pcel=0
+                                    [ "$_pcel" -gt "$_pcmax" ] && _pcel=$_pcmax
+                                    ;;
+                            esac
+                            ;;
+                    esac
+                fi
+            fi
+        fi
+    fi
+    _msoc=20
+    for _mf in "$BASE/auto_precond_min_soc" "$OM_DIR/aa-precond-min-soc"; do
+        [ -s "$_mf" ] || continue
+        _mv=$(tr -d '\r\n ' < "$_mf" 2>/dev/null || echo "")
+        case "$_mv" in
+            [1-5][0-9])
+                if [ "$_mv" -ge 10 ] && [ "$_mv" -le 50 ]; then
+                    _msoc="$_mv"
+                    break
+                fi
+                ;;
+        esac
+    done
+    printf ' pcon=%s pcel=%s msoc=%s' "$_pcon" "$_pcel" "$_msoc"
+    if [ "$_pcon" = "1" ] && [ "${_pcmax:-1800}" -gt 1800 ]; then
+        printf ' pcmax=%s' "$_pcmax"
+    fi
+}
+
 keeper_running() {
-    [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null
+    _kp=$(cat "$PIDF" 2>/dev/null || true)
+    [ -n "$_kp" ] && kill -0 "$_kp" 2>/dev/null
 }
 
 box_running() {
@@ -101,13 +263,13 @@ frames() {
 one() {
     a=${1%.dlt}; b=${2%.*}
     echo "F $1 ${a##*.} ${b##*.}"
-    tr -c ' -~' '\n' < "$DLT/$1" 2>/dev/null | grep -E 'CAN ID: 0x|slotICU_BS2SoC\(int\)'
+    tr -c ' -~' '\n' < "$DLT/$1" 2>/dev/null | grep -E 'CAN ID: 0x|slot(ICU_BS2SoC|Bat_SoC|Batt_Soc)\(int\)'
 }
 
 # BusyBox 1.23.2 safe awk (NO `awk -v`, NO space before `(` in function calls!)
 digest() {
     { [ -f "$1" ] && cat "$1"; echo "GO"; cat; echo "F end"; } | \
-    SCAN=$3 NOW=$(date +%Y%m%d_%H%M%S 2>/dev/null || echo 20261223_120000) UTC=$(date -u +%Y%m%d_%H%M%S 2>/dev/null || echo 20261223_120000) NEWST=$1.n awk '
+    NET=$(net_kw) SCAN=$3 NOW=$(date +%Y%m%d_%H%M%S 2>/dev/null || echo 20261223_120000) UTC=$(date -u +%Y%m%d_%H%M%S 2>/dev/null || echo 20261223_120000) NEWST=$1.n awk '
         function hx(s){ return (index("0123456789abcdef", substr(s, 1, 1)) - 1) * 16 + index("0123456789abcdef", substr(s, 2, 1)) - 1 }
         function sec(s,  y, m, d){
             y = substr(s, 1, 4) + 0; m = substr(s, 5, 2) + 0; d = substr(s, 7, 2) + 0
@@ -120,13 +282,20 @@ digest() {
             now = ((l - t) * (l - t) <= (u - t) * (u - t)) ? l : u
         }
         function put(k, v){ V[k] = v; A[k] = tm }
+        function clw2d(  a, bc, p){
+            a = got("acnw2d"); bc = got("bcomp2d"); p = got("ptcw2d")
+            put("clw", (a > bc ? a - bc : 0) + p)
+        }
+        function bcw2d(){
+            put("bcw", got("bheat2d") + got("bcomp2d"))
+        }
         function flush(  i){
             for (i = 1; i <= n; i++) { tm = int(t0 + (t1 - t0) * i / (n + 1)); if (i > skip) frame(L[i]) }
             if (cur != "") { V["file"] = cur; V["seen"] = n }
         }
         function frame(s,  id, b, v, i){
-            if (index(s, "slotICU_BS2SoC(int)")) {
-                v = s; sub(/.*slotICU_BS2SoC\(int\)/, "", v); sub(/.*\]/, "", v)
+            if (index(s, "slotICU_BS2SoC(int)") || index(s, "slotBat_SoC(int)") || index(s, "slotBatt_Soc(int)")) {
+                v = s; sub(/.*slot(ICU_BS2SoC|Bat_SoC|Batt_Soc)\(int\)/, "", v); sub(/.*\]/, "", v)
                 sub(/^[^0-9]+/, "", v); sub(/[^0-9].*/, "", v)
                 if (v != "" && v + 0 >= 1 && v + 0 <= 100) put("b12", v + 0)
                 return
@@ -139,6 +308,7 @@ digest() {
             if (split(s, b, " ") < 8 || length(b[8]) != 2) return
             for (i = 1; i <= 8; i++) b[i] = hx(b[i])
             if (id == "2fc" || id == "bc2fa02") {
+                V["is3d"] = 1
                 if (id == "bc2fa02" && b[7] >= 60 && b[7] <= 160 && !("v12_ldc" in V)) put("v12", sprintf("%.1f", b[7] / 10))
                 if (b[8] > 0 && b[8] <= 200) {
                     put("soc", b[8] / 2)
@@ -148,35 +318,69 @@ digest() {
                 }
             }
             else if (id == "c832001") {
+                V["is3d"] = 1
                 if (b[8] > 0 && b[8] <= 200 && !("soc" in V)) put("soc", b[8] / 2)
                 V["st"] = (int(b[5] / 4) % 2 > 0)
+                if (!(V["st"] + 0)) V["dc"] = 0
             }
-            else if (id == "ec3b501") { if (int(b[4] / 32) % 2 > 0) V["st"] = 1 }
-            else if (id == "ec3b502") { if (b[4] > 0 && b[4] <= 253) V["st"] = 1 }
+            else if (id == "ec3b501") { V["st"] = (int(b[4] / 32) % 2 > 0) ? 1 : 0; if (!(V["st"] + 0)) V["dc"] = 0 }
+            else if (id == "ec3b502") { V["st"] = (b[4] > 0 && b[4] <= 253) ? 1 : 0; if (!(V["st"] + 0)) V["dc"] = 0 }
             else if (id == "55d") { if (b[7] > 0 && b[7] <= 200) put("soc", b[7] / 2) }
             else if (id == "56a") {
                 v = (b[7] % 4) * 256 + b[8]; if (v > 0 && v <= 1022) put("range", v)
                 V["dc"] = (int(b[6] / 64) % 2 == 1)
+                if (!("is3d" in V)) {
+                    if (!("elc" in V) && b[1] < 255) put("elw", b[1] * 10)
+                    if (b[3] < 255) put("more", b[3])
+                    v = b[4] * 256 + b[5]; if (v > 0 && v < 6000) V["qmin"] = v
+                    v = (b[6] % 32) * 32 + int(b[7] / 8); if (v <= 800) { V["acnw2d"] = v * 10; clw2d() }
+                }
+            }
+            else if (id == "56b") {
+                if (!("is3d" in V)) {
+                    v = (b[6] % 4) * 256 + b[7]; if (v <= 1000) { V["ptcw2d"] = v * 10; clw2d() }
+                }
+            }
+            else if (id == "57d") {
+                if (!("is3d" in V)) {
+                    v = (b[6] % 32) * 32 + int(b[7] / 8); put("kw", v >= 512 ? v - 1024 : v); power()
+                }
+            }
+            else if (id == "57e") {
+                if (!("is3d" in V)) { V["bheat2d"] = b[7] * 10; bcw2d() }
+            }
+            else if (id == "135") {
+                if (!("is3d" in V) && b[2] <= 200) {
+                    V["bcomp2d"] = b[2] * 40; bcw2d()
+                    if (("acnw2d" in V) || ("ptcw2d" in V)) clw2d()
+                }
             }
             else if (id == "5ae") { V["st"] = (int(b[2] / 32) % 2 == 1) }
+            else if (id == "1df") { if (!("is3d" in V) && b[1] >= 1 && b[1] <= 100) put("ot", b[1] - 40) }
+            else if (id == "19f") { if (!("is3d" in V) && b[2] >= 1 && b[2] <= 100) put("b12", b[2]) }
+            else if (id == "169") { if (!("is3d" in V) && b[4] >= 1 && b[4] <= 100) put("b12", b[4]) }
             else if (id == "25c" || id == "9425a02") {
+                V["is3d"] = 1
                 if (id == "25c") V["dc"] = (b[1] == 16)
                 else {
-                    # The energy goes up by itself after hard driving, so it must not count as charging
+                    # The energy goes up by itself after hard driving, so it must not count as charging.
+                    # Always clear V["dc"] when EV_FstChrgSta clears or charging stopped (prevents sticky DC view in Park, #62).
                     V["est"] = 1
-                    if (V["st"] + 0) V["dc"] = (int(b[1] / 16) % 4 == 1)
+                    if (int(b[1] / 16) % 4 == 1 && (V["st"] + 0 || V["evrdy"] + 0)) V["dc"] = 1
+                    else V["dc"] = 0
                 }
                 V["left"] = b[3] + b[4] * 256
                 v = b[5] + b[6] * 256; if (v > 0 && v < 65535) energy(v * 2)
             }
             else if (id == "227") { v = (b[2] + b[3] * 256 + b[4] * 65536) / 10; if (v > 0) { put("odo", v); if (V["wait"] + 0) begin(); if (!("odo0" in V) && ("e" in V)) window(); perkm(int(v)) } }
-            else if (id == "253") { v = b[6] + (b[7] % 4) * 256; put("kw", v > 511 ? v - 1024 : v); power() }
+            else if (id == "253") { V["is3d"] = 1; v = b[6] + (b[7] % 4) * 256; put("kw", v > 511 ? v - 1024 : v); power() }
             else if (id == "397") { v = b[3] + b[4] * 256; i = b[5] + b[6] * 256; if (i < V["reg"] + 0) delete V["drv"]; used("drv", v > 32767 ? v - 65536 : v); put("reg", i); start() }
             else if (id == "91")  { used("cl", b[4] + b[5] * 256); used("bc", b[6] + b[7] * 256) }
             else if (id == "258") { if (!("elc" in V)) { V["elc"] = 1; delete V["elws"]; delete V["el"] } used("el", b[1] * 10) }
             else if (id == "25d") { put("htw", b[3] * 100); used("ht", b[4] * 100) }
-            else if (id == "92")  put("clw", (int(b[5] / 16) + (b[6] % 64) * 16) * 20)
+            else if (id == "92")  { V["is3d"] = 1; put("clw", (int(b[5] / 16) + (b[6] % 64) * 16) * 20) }
             else if (id == "257") {
+                V["is3d"] = 1
                 v = b[4] * 10
                 if (!("elc" in V) && ("elw" in A) && !(got("st") + 0 || got("dc") + 0)) {
                     i = tm - A["elw"]
@@ -193,8 +397,19 @@ digest() {
                 put("elw", v)
                 if (b[2] >= 60 && b[2] <= 160) { V["v12_ldc"] = 1; put("v12", sprintf("%.1f", b[2] / 10)) }
             }
-            else if (id == "382") put("bcw", b[8] * 40)
-            else if (id == "326" || id == "c832501") V["st"] = (b[5] % 4 > 0 || int(b[4] / 4) % 4 > 0)
+            else if (id == "382") { V["is3d"] = 1; put("bcw", b[8] * 40) }
+            else if (id == "326" || id == "c832501") {
+                V["st"] = (b[5] % 4 > 0 || int(b[4] / 4) % 4 > 0)
+                if (!(V["st"] + 0)) V["dc"] = 0
+            }
+            else if (id == "30b") {
+                V["is3d"] = 1
+                v = int(b[4] / 4) % 4
+                i = int(b[4] / 16) % 4
+                V["evrdy"] = (int(b[8] / 16) % 4 == 1 && i == 0) ? 1 : 0
+                V["plug"] = (v > 0 || int(b[8] / 16) % 4 == 1) ? 1 : 0
+                if (!(V["evrdy"] + 0)) V["dc"] = 0
+            }
             else if (id == "2b7" || id == "ac2b502") {
                 v = b[1] + (b[2] % 8) * 256
                 if (v > 0 && v <= 2046) {
@@ -203,6 +418,7 @@ digest() {
                 }
             }
             else if (id == "226" || id == "8822501") {
+                V["is3d"] = 1
                 if (b[4] > 0 && b[4] < 255) {
                     if (b[4] <= 140) put("ot", b[4] - 40)
                     if (id == "226") {
@@ -215,8 +431,37 @@ digest() {
             else if (id == "2b8") { V["tac"] = b[1] + (b[2] % 8) * 256; V["tdc"] = int(b[2] / 8) + (b[3] % 64) * 32 }
             else if (id == "333") { if (b[8] > 0 && b[8] <= 200) V["sac"] = b[8] / 2 }
             else if (id == "334") { if (b[1] > 0 && b[1] <= 200) V["sdc"] = b[1] / 2 }
+            else if (id == "1f7") { v = b[1] + b[2] * 256; if (v > 0 && v < 6000) V["qmin"] = v }
             else if (id == "1f8") V["lac"] = b[6] + b[7] * 256
-            else if (id == "410") { if (b[3] >= 1 && b[3] <= 100) put("b12", b[3]) }
+            else if (id == "30e") { v = (b[8] % 2) * 256 + b[7]; if (v <= 450) put("ckw", v) }
+            else if (id == "33b") {
+                v = b[4] + b[5] * 256; if (v >= 1500 && v <= 10500 && !("emv" in V)) put("emv", sprintf("%.0f", v / 10))
+                v = b[6] + b[7] * 256; if (v > 0 && v <= 6000) put("emaxa", sprintf("%.1f", v / 10))
+            }
+            else if (id == "33c") {
+                v = b[1] + b[2] * 256; if (v > 0 && v <= 10500) put("ev", sprintf("%.1f", v / 10))
+                v = b[3] + b[4] * 256; if (v > 0 && v <= 6000) put("ea", sprintf("%.1f", v / 10))
+            }
+            else if (id == "33d") {
+                v = b[4] + b[5] * 256
+                if (v > 0 && v <= 45000) put("emax", sprintf("%.1f", v / 100))
+            }
+            else if (id == "30c") {
+                put("cdrt", b[1] % 4)
+                v = b[7] + b[8] * 256; if (v >= 1500 && v <= 10500) put("emv", sprintf("%.0f", v / 10))
+            }
+            else if (id == "323") {
+                v = b[1] + b[2] * 256; if (v >= 2000 && v <= 10500) put("bmsv", sprintf("%.1f", v / 10))
+                v = b[3] + b[4] * 256; if (v <= 6000) put("bmsa", sprintf("%.1f", v / 10))
+            }
+            else if (id == "237") {
+                v = b[6] + b[7] * 256; if (v >= 2000 && v <= 9500) put("pv", sprintf("%.1f", v / 10))
+            }
+            else if (id == "3bb") {
+                v = b[5] + b[6] * 256; if (v > 32767) v -= 65536
+                if (v > -6000 && v < 6000) put("pa", sprintf("%.1f", v / 10))
+            }
+            else if (id == "410") { V["is3d"] = 1; if (b[3] >= 1 && b[3] <= 100) put("b12", b[3]) }
         }
         function used(k, v,  d){
             if ((k in V) && tm - A[k] < 900 && !(V["st"] + 0 || V["dc"] + 0)) {
@@ -256,10 +501,10 @@ digest() {
         }
         function out(k, v){ line = line " " k "=" v }
         BEGIN {
-            m = split("2fc bc2fa02 c832001 ec3b501 ec3b502 55d 56a 5ae 25c 9425a02 227 2b7 ac2b502 253 397 91 258 25d 92 257 382 326 c832501 410 226 8822501 2ff 2b8 333 334 1f8", K, " ")
+            m = split("2fc bc2fa02 c832001 ec3b501 ec3b502 55d 56a 56b 57d 57e 135 5ae 1df 19f 169 25c 9425a02 227 2b7 ac2b502 253 397 91 258 25d 92 257 382 326 c832501 410 226 8822501 2ff 2b8 333 334 1f7 1f8 30b 30e 323 33b 33c 33d 30c 237 3bb", K, " ")
             for (i = 1; i <= m; i++) WANT[K[i]] = 1
             # The same frames under their 29-bit id, checked on an IONIQ 6
-            m = split("8822502 227 9425003 253 e439502 397 2409001 91 9425503 258 2409002 92 9425502 257 ac2b503 2b8 cc33003 333 cc33004 334", K, " ")
+            m = split("8822502 227 9425003 253 e439502 397 2409001 91 9425503 258 2409002 92 9425502 257 ac2b503 2b8 cc33003 333 cc33004 334 7c1f502 1f7 c030a01 30b c030a04 30e c832003 323 cc33a01 33b cc33a02 33c cc33a03 33d c030a02 30c 8c23502 237 ec3ba01 3bb", K, " ")
             for (i = 1; i < m; i += 2) { SAME[K[i]] = K[i+1]; WANT[K[i]] = 1 }
         }
         !go && $1 == "GO" { go = 1; next }
@@ -289,11 +534,16 @@ digest() {
                 still = (HO[hn] == HO[j] && HO[hn] > 0)
                 if (dt >= 45 && now - HT[hn] < 240) kw = de * 3.6 / dt
             }
+            if (("est" in V) && !(V["st"] + 0) && !(V["evrdy"] + 0)) V["dc"] = 0
+            if (("plug" in V) && !(V["plug"] + 0) && !(V["evrdy"] + 0)) { V["st"] = 0; V["dc"] = 0 }
             chg = (V["st"] + 0 || V["dc"] + 0 || (kw > 0.5 && still && !("est" in V))) ? 1 : 0
+            if (("plug" in V) && !(V["plug"] + 0) && !(V["evrdy"] + 0)) chg = 0
             if (("kw" in A) && now - A["kw"] < 60 && V["kw"] * V["kw"] > 1) chg = 0
             if (chg && !(V["chg"] + 0)) V["ec"] = (hn > 1 && still) ? HE[j] : V["e"]
             V["chg"] = chg
             out("chg", chg); out("dc", V["dc"] + 0)
+            if ("plug" in V) out("plug", V["plug"] + 0)
+            if ("evrdy" in V) out("evrdy", V["evrdy"] + 0)
             i = (chg && !(V["dc"] + 0)) ? "ac" : "dc"
             if (V["t" i] + 0) out("tgt", V["t" i]); if (V["s" i] + 0) out("tsoc", V["s" i])
             if (!chg && V["left"] + 0 > 0 && V["left"] < 65535) out("fc", V["left"])
@@ -302,6 +552,12 @@ digest() {
                 if (kw > 0) out("pkw", sprintf("%.1f", kw))
                 if ("ec" in V) out("add", V["e"] - V["ec"])
                 if (V["dc"] + 0 && V["left"] + 0) out("left", V["left"])
+                else if (V["dc"] + 0 && V["qmin"] + 0) out("left", V["qmin"])
+                m = split("ckw ev ea emax emaxa emv cdrt pv pa bmsa bmsv qmin", K, " ")
+                for (i = 1; i <= m; i++) if (K[i] in V) out(K[i], V[K[i]])
+                if (("pv" in V) && ("pa" in V) && V["pa"] + 0 < 0) out("pnet", sprintf("%.1f", (V["pv"] + 0) * (-(V["pa"] + 0)) / 1000))
+            } else {
+                delete V["emax"]; delete V["emaxa"]; delete V["bmsa"]; delete V["bmsv"]
             }
             if (("odo0" in V) && ("e0" in V)) { out("km", sprintf("%.1f", V["odo"] - V["odo0"])); out("use", V["e0"] - V["e"]) }
             if (("os" in V) && V["odo"] - V["os"] > 0) { out("dk", sprintf("%.1f", V["odo"] - V["os"])); out("dw", V["drv"] + rest() - V["ws"]) }
@@ -310,7 +566,9 @@ digest() {
                 for (i = V["Kk"] - 30; i < V["Kk"]; i++) s = s "," ((i in KM) ? KM[i] : "-")
                 out("kh", substr(s, 2))
             }
-            j = int(now / 5); if (chg && kw > 0) { PS[j] = -kw; PN[j] = 1 }
+            # The energy counter is an average of up to 4 minutes, so the bars show the measured power when known
+            v = ENVIRON["NET"] + 0; if (v <= 0) v = kw
+            j = int(now / 5); if (chg && v > 0) { PS[j] = -v; PN[j] = 1 }
             s = ""; g = 9
             for (i = j - 59; i <= j; i++) {
                 if (i in PN) { v = sprintf("%.1f", PS[i] / PN[i]); g = 0 }
@@ -376,8 +634,10 @@ cmd_get() {
     mkdir -p "$T" 2>/dev/null || true
     _lang=$(cur_lang)
     _conf=$(cat "$CONF" 2>/dev/null || echo "")
+    _extra="$(nav_eta_vals)$(precond_vals)"
     if [ "${IONIQAPP_MOCK:-0}" = "1" ] || [ -f "$BASE/mock" ]; then
-        echo "lang=$_lang $(emit_mock_line) $_conf"
+        _ml=$(emit_mock_line)
+        echo "lang=$_lang $_ml$(dc_can1_vals "$_ml")$_extra $_conf"
         return 0
     fi
     date +%s > "$WANT.n"
@@ -387,9 +647,9 @@ cmd_get() {
         if ! names | grep -q .; then
             _fsoc=$(fallback_soc || echo "")
             if [ -n "$_fsoc" ]; then
-                echo "lang=$_lang scan=0 soc=$_fsoc $_conf"
+                echo "lang=$_lang scan=0 soc=$_fsoc$_extra $_conf"
             else
-                echo "lang=$_lang err=no-trace $_conf"
+                echo "lang=$_lang err=no-trace$_extra $_conf"
             fi
             return 0
         fi
@@ -413,13 +673,34 @@ cmd_get() {
         _fsoc=$(fallback_soc || echo "")
         [ -n "$_fsoc" ] && l="$l soc=$_fsoc"
     fi
-    echo "lang=$_lang $l$(bridge_vals) $_conf"
+    echo "lang=$_lang $l$(bridge_vals)$(dc_can1_vals "$l")$_extra $_conf"
 }
 
 cmd_set() {
     k=${1%%:*}; v=${1#*:}
+    if [ "$k" = "pc" ] && [ "$v" = "toggle" ]; then
+        _pc="${IONIQAPP_PRECOND_SH:-}"
+        if [ -z "$_pc" ]; then
+            if [ -x "$BASE/bin/ioniq-precond.sh" ]; then
+                _pc="$BASE/bin/ioniq-precond.sh"
+            elif [ -f "${0%/*}/ioniq-precond.sh" ]; then
+                _pc="${0%/*}/ioniq-precond.sh"
+            fi
+        fi
+        if [ -n "$_pc" ] && [ -f "$_pc" ]; then
+            if command -v setsid >/dev/null 2>&1; then
+                setsid /bin/sh "$_pc" toggle panel </dev/null >/dev/null 2>&1 &
+            else
+                nohup /bin/sh "$_pc" toggle panel </dev/null >/dev/null 2>&1 &
+            fi
+        fi
+        return 0
+    fi
     case "$k" in eu|ep|gr|sh|hd|tl) ;; *) echo "unknown setting"; return 1 ;; esac
     case "$v" in ''|*[!0-9.]*) echo "bad value"; return 1 ;; esac
+    if [ "$k" = "hd" ]; then
+        case "$v" in 0|1|2) ;; *) echo "bad value"; return 1 ;; esac
+    fi
     mkdir -p "$BASE" 2>/dev/null || true
     { [ -f "$CONF" ] && tr ' ' '\n' < "$CONF" 2>/dev/null | grep -v "^$k="; echo "$k=$v"; } | grep . | tr '\n' ' ' > "$CONF.n"
     chmod 644 "$CONF.n" 2>/dev/null || true

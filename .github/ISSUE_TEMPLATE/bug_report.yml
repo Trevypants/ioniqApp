@@ -6,10 +6,10 @@ body:
   - type: markdown
     attributes:
       value: |
-        ### Before submitting — grab `ioniqApp-bugreport.txt` from your car (~10 seconds, no terminal!)
+        ### Before submitting — grab `ioniqApp-bugreport.txt` from your car (about a minute, no terminal!)
         Pick whichever option is easiest right after reproducing the issue (car **ON**, parked):
         - **From the screen:** Open **IONIQ Control → Tools & Logs → Logs & Export** and tap **Export All to USB**, **or**
-        - **Via USB marker (even if the UI isn't open):** Download **`IONIQ-Tools-USB-Collect-Logs.zip`** from [**Latest Release**](https://github.com/LocalPaperAI/ioniqApp/releases/latest) and unzip onto your USB stick *(or create an empty **`collect-ioniqapp.txt`** file on your existing IONIQ Tools USB stick)*, plug it in for **10–15 seconds** until **"IONIQ Tools - Logs Ready"** pops up (no reboot!), then drag **`ioniqApp-bugreport.txt`** into the **Logs** box below.
+        - **Via USB marker (even if the UI isn't open):** Download **`IONIQ-Tools-USB-Collect-Logs.zip`** from [**Latest Release**](https://github.com/LocalPaperAI/ioniqApp/releases/latest) and unzip onto your USB stick *(or create an empty **`collect-ioniqapp.txt`** file on your existing IONIQ Tools USB stick)*, plug it in and wait until **"IONIQ Tools - Logs Ready"** pops up (no reboot!), then drag **`ioniqApp-bugreport.txt`** into the **Logs** box below.
 
         *(Wi-Fi passwords/PSKs, SSH keys, VINs, phone numbers, and unique device MAC addresses are automatically redacted on the car — you can open `ioniqApp-bugreport.txt` in Notepad/TextEdit to review it first. Full guide: [`docs/REPORTING-ISSUES.md`](https://github.com/LocalPaperAI/ioniqApp/blob/main/docs/REPORTING-ISSUES.md).)*
 

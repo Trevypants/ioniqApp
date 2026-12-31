@@ -35,6 +35,7 @@
 #define DEFAULT_PORT 8788
 #define MAX_COLS     160
 #define MAX_ROWS     50
+#define HIST_MAX     300
 #define DEF_COLS     106
 #define DEF_ROWS     22
 #define MAX_CSI_P    16
@@ -58,6 +59,12 @@ typedef struct {
     Cell main_buf[MAX_ROWS][MAX_COLS];
     Cell alt_buf[MAX_ROWS][MAX_COLS];
     int main_cx, main_cy;
+    Cell pushed[MAX_ROWS][MAX_COLS];    /* rows that a smaller window pushed out at the top */
+    int npushed;
+    Cell hist[HIST_MAX][MAX_COLS];      /* circular scrollback ring buffer */
+    int hist_head;
+    int hist_len;
+    int view_off;                       /* 0 = live bottom, 1..hist_len = scrolled up */
 
     /* Parser state */
     int state;      /* 0=normal, 1=ESC, 2=CSI, 3=OSC, 4=OSC_ESC, 5=CHARSET */
@@ -194,7 +201,21 @@ static void clear_row(Term *t, int r, int c0, int c1) {
 }
 
 static void clear_screen(Term *t) {
+    if (!t->in_alt) {
+        t->npushed = 0;
+        t->view_off = 0;
+    }
     for (int r = 0; r < t->rows; r++) clear_row(t, r, 0, t->cols);
+}
+
+static void hist_push_row(Term *t, const Cell *row) {
+    memcpy(t->hist[t->hist_head], row, sizeof(Cell) * (size_t)t->cols);
+    for (int c = t->cols; c < MAX_COLS; c++) {
+        memset(&t->hist[t->hist_head][c], 0, sizeof(Cell));
+        t->hist[t->hist_head][c].ch = ' ';
+    }
+    t->hist_head = (t->hist_head + 1) % HIST_MAX;
+    if (t->hist_len < HIST_MAX) t->hist_len++;
 }
 
 static void scroll_up(Term *t, int top, int bot, int n) {
@@ -202,7 +223,16 @@ static void scroll_up(Term *t, int top, int bot, int n) {
     if (bot >= t->rows) bot = t->rows - 1;
     if (top >= bot || n <= 0) return;
     Cell (*b)[MAX_COLS] = active_buf(t);
+    if (!t->in_alt) t->npushed = 0;     /* the rows would no longer fit together */
     if (n > bot - top + 1) n = bot - top + 1;
+    if (!t->in_alt && top == 0) {
+        for (int i = 0; i < n; i++) {
+            hist_push_row(t, b[i]);
+        }
+        if (t->view_off > 0) {
+            t->view_off = clamp_int(t->view_off + n, 0, t->hist_len);
+        }
+    }
     for (int r = top; r <= bot - n; r++) {
         memcpy(b[r], b[r + n], sizeof(Cell) * (size_t)t->cols);
     }
@@ -240,9 +270,38 @@ static void term_init(Term *t, int cols, int rows) {
     t->seq = 1;
 }
 
+/* The keyboard opens: the rows with the cursor stay, the ones at the top go. They come back when it closes. */
+static void fit_rows(Term *t, int rows) {
+    int *cy = t->in_alt ? &t->main_cy : &t->cy;
+    int n = *cy - (rows - 1);
+    if (n > 0) {
+        if (t->npushed + n > MAX_ROWS) t->npushed = 0;
+        memcpy(t->pushed[t->npushed], t->main_buf[0], sizeof(t->main_buf[0]) * (size_t)n);
+        t->npushed += n;
+        memmove(t->main_buf[0], t->main_buf[n], sizeof(t->main_buf[0]) * (size_t)(MAX_ROWS - n));
+    } else {
+        n = rows - t->rows;
+        if (n > t->npushed) n = t->npushed;
+        if (n <= 0) return;
+        memmove(t->main_buf[n], t->main_buf[0], sizeof(t->main_buf[0]) * (size_t)(MAX_ROWS - n));
+        t->npushed -= n;
+        memcpy(t->main_buf[0], t->pushed[t->npushed], sizeof(t->main_buf[0]) * (size_t)n);
+        n = -n;
+    }
+    *cy -= n;
+    if (!t->in_alt) t->saved_cy -= n;
+    for (int r = rows; n > 0 && r < MAX_ROWS; r++) {    /* the copies below the window */
+        for (int c = 0; c < MAX_COLS; c++) {
+            memset(&t->main_buf[r][c], 0, sizeof(Cell));
+            t->main_buf[r][c].ch = ' ';
+        }
+    }
+}
+
 static void term_resize(Term *t, int cols, int rows) {
     cols = clamp_int(cols, 20, MAX_COLS);
     rows = clamp_int(rows, 5, MAX_ROWS);
+    fit_rows(t, rows);
     t->cols = cols;
     t->rows = rows;
     t->scroll_top = 0;
@@ -253,6 +312,7 @@ static void term_resize(Term *t, int cols, int rows) {
     t->saved_cy = clamp_int(t->saved_cy, 0, rows - 1);
     t->main_cx = clamp_int(t->main_cx, 0, cols - 1);
     t->main_cy = clamp_int(t->main_cy, 0, rows - 1);
+    t->view_off = clamp_int(t->view_off, 0, t->hist_len);
     if (g_pty_fd >= 0) {
         struct winsize ws;
         memset(&ws, 0, sizeof(ws));
@@ -805,21 +865,37 @@ static void sb_put_utf8_html_json(SB *s, uint32_t cp) {
     sb_append(s, u, n);
 }
 
+static const Cell *view_row(const Term *t, Cell (*b)[MAX_COLS], int r, int eff_off) {
+    if (eff_off <= 0 || t->in_alt) return b[r];
+    int vidx = t->hist_len - eff_off + r;
+    if (vidx < t->hist_len) {
+        int hidx = (t->hist_head - t->hist_len + vidx + HIST_MAX) % HIST_MAX;
+        return t->hist[hidx];
+    }
+    return t->main_buf[vidx - t->hist_len];
+}
+
 static void render_screen_json(Term *t, SB *out) {
-    char hdr[256];
+    int smax = t->in_alt ? 0 : t->hist_len;
+    int eff_off = t->in_alt ? 0 : clamp_int(t->view_off, 0, t->hist_len);
+    int show_cursor = (eff_off == 0 && g_child_alive);
+    char hdr[320];
     snprintf(hdr, sizeof(hdr),
         "{\"ok\":true,\"changed\":true,\"seq\":%lu,\"cols\":%d,\"rows\":%d,"
-        "\"cx\":%d,\"cy\":%d,\"alive\":%s,\"alt\":%s,\"html\":\"",
+        "\"cx\":%d,\"cy\":%d,\"alive\":%s,\"alt\":%s,\"scroll_off\":%d,\"scroll_max\":%d,\"html\":\"",
         t->seq, t->cols, t->rows, t->cx, t->cy,
         g_child_alive ? "true" : "false",
-        t->in_alt ? "true" : "false");
+        t->in_alt ? "true" : "false",
+        eff_off, smax);
     sb_puts(out, hdr);
 
     Cell (*b)[MAX_COLS] = active_buf(t);
     for (int r = 0; r < t->rows; r++) {
+        const Cell *row_cells = view_row(t, b, r, eff_off);
         int last = -1;
         for (int c = t->cols - 1; c >= 0; c--) {
-            if (b[r][c].ch != ' ' || b[r][c].bg != 0 || b[r][c].rev || (r == t->cy && c == t->cx)) {
+            if (row_cells[c].ch != ' ' || row_cells[c].bg != 0 || row_cells[c].rev ||
+                (show_cursor && r == t->cy && c == t->cx)) {
                 last = c;
                 break;
             }
@@ -829,7 +905,7 @@ static void render_screen_json(Term *t, SB *out) {
         int cur_bold = 0;
 
         for (int c = 0; c <= last; c++) {
-            Cell cell = b[r][c];
+            Cell cell = row_cells[c];
             uint32_t fg = cell.fg;
             uint32_t bg = cell.bg;
             int bold = cell.bold;
@@ -838,7 +914,7 @@ static void render_screen_json(Term *t, SB *out) {
                 fg = bg ? bg : 0x010D131Au;
                 bg = tmp;
             }
-            if (r == t->cy && c == t->cx && g_child_alive) {
+            if (show_cursor && r == t->cy && c == t->cx) {
                 fg = 0x010B1118u;
                 bg = 0x0100A4E4u;
             }
@@ -1103,10 +1179,12 @@ static void handle_http(int cfd) {
             since = strtoul(since_s, NULL, 10);
         }
         if (since > 0 && since == g_term.seq) {
-            char buf[128];
+            int smax = g_term.in_alt ? 0 : g_term.hist_len;
+            int soff = g_term.in_alt ? 0 : clamp_int(g_term.view_off, 0, g_term.hist_len);
+            char buf[160];
             int n = snprintf(buf, sizeof(buf),
-                "{\"ok\":true,\"changed\":false,\"seq\":%lu,\"alive\":%s}",
-                g_term.seq, g_child_alive ? "true" : "false");
+                "{\"ok\":true,\"changed\":false,\"seq\":%lu,\"alive\":%s,\"scroll_off\":%d,\"scroll_max\":%d}",
+                g_term.seq, g_child_alive ? "true" : "false", soff, smax);
             send_json(cfd, 200, "OK", buf, (size_t)n);
         } else {
             SB sb;
@@ -1130,6 +1208,10 @@ static void handle_http(int cfd) {
         size_t dlen = 0;
         int write_err = 0;
         if (get_param_raw(body, "data", data, sizeof(data), &dlen) && dlen > 0) {
+            if (g_term.view_off > 0) {
+                g_term.view_off = 0;
+                g_term.seq++;
+            }
             if (!g_child_alive || g_pty_fd < 0) spawn_shell();
             if (g_pty_fd >= 0) {
                 if (write_pty_bounded(g_pty_fd, data, dlen, 200) != 0) {
@@ -1164,6 +1246,30 @@ static void handle_http(int cfd) {
         int n = snprintf(buf, sizeof(buf),
             "{\"ok\":true,\"cols\":%d,\"rows\":%d,\"seq\":%lu}",
             g_term.cols, g_term.rows, g_term.seq);
+        send_json(cfd, 200, "OK", buf, (size_t)n);
+    } else if (strcmp(path, "/api/term/scroll") == 0) {
+        if (!is_post) {
+            const char *m = "{\"ok\":false,\"error\":\"method_not_allowed\"}";
+            send_json(cfd, 405, "Method Not Allowed", m, strlen(m));
+            return;
+        }
+        int old_off = g_term.view_off;
+        int smax = g_term.in_alt ? 0 : g_term.hist_len;
+        char rbuf[16], dbuf[16];
+        if (get_param_raw(body, "reset", rbuf, sizeof(rbuf), NULL) && atoi(rbuf) != 0) {
+            g_term.view_off = 0;
+        } else if (get_param_raw(body, "delta", dbuf, sizeof(dbuf), NULL)) {
+            int delta = atoi(dbuf);
+            g_term.view_off = clamp_int(g_term.view_off + delta, 0, smax);
+        }
+        if (g_term.view_off != old_off) {
+            g_term.seq++;
+        }
+        int soff = g_term.in_alt ? 0 : g_term.view_off;
+        char buf[128];
+        int n = snprintf(buf, sizeof(buf),
+            "{\"ok\":true,\"seq\":%lu,\"scroll_off\":%d,\"scroll_max\":%d}",
+            g_term.seq, soff, smax);
         send_json(cfd, 200, "OK", buf, (size_t)n);
     } else if (strcmp(path, "/api/term/reset") == 0) {
         if (!is_post) {
@@ -1229,8 +1335,8 @@ int main(int argc, char **argv) {
             FD_SET(g_pty_fd, &rfds);
             if (g_pty_fd > maxfd) maxfd = g_pty_fd;
         }
-        struct timeval tv = { 0, 100000 };
-        int rc = select(maxfd + 1, &rfds, NULL, NULL, &tv);
+        /* No timeout: there is nothing to do without a request or output (a shell that ends closes its side) */
+        int rc = select(maxfd + 1, &rfds, NULL, NULL, NULL);
         if (rc < 0) {
             continue;
         }

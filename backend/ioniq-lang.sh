@@ -55,6 +55,7 @@ normalize_lang() {
         tr|tr[-_.]*|tur|turkish|turkce|türkçe|tuerkisch)  _out="tr" ;;
         es|es[-_.]*|esp|spa|spanish|espanol|español|castell*) _out="es" ;;
         sk|sk[-_.]*|slk|slo|svk|slovak|slovencina|slovenčina|slovenČina) _out="sk" ;;
+        da|da[-_.]*|dan|dnk|danish|dansk)                 _out="da" ;;
         en|en[-_.]*|eng|enu|english|inglese)              _out="en" ;;
         *)
             _pfx=${_nl%%[-_.]*}
@@ -79,6 +80,7 @@ lang_display_name() {
         tr) echo "Türkçe" ;;
         es) echo "Español" ;;
         sk) echo "Slovenčina" ;;
+        da) echo "Dansk" ;;
         en) echo "English" ;;
         *)  printf '%s' "$1" | tr '[:lower:]' '[:upper:]' ;;
     esac
@@ -222,9 +224,35 @@ write_if_changed() {
     mv -f "$_wt" "$_wf" 2>/dev/null || { rm -f "$_wt" 2>/dev/null || true; return 1; }
 }
 
-# Valid BRAND= values: "auto" (use cached detection) or manual override ("hyundai" / "kia")
+# Valid BRAND= values: "auto" (use cached detection) or manual override ("hyundai" / "kia" / "kia_blue" / "genesis")
 is_brand_mode() {
-    case "$1" in auto|hyundai|kia) return 0 ;; *) return 1 ;; esac
+    case "$1" in auto|hyundai|kia|kia_blue|genesis) return 0 ;; *) return 1 ;; esac
+}
+
+is_kia_brand() {
+    case "$1" in kia|kia_blue) return 0 ;; *) return 1 ;; esac
+}
+
+is_genesis_brand() {
+    [ "$1" = "genesis" ]
+}
+
+# Distinguish Kia Eco Blue (qml_eco3.0, e.g. EV6 CV_E / -gui:3) from Kia Neon Purple (qml_new2.0 / -gui:1).
+detect_kia_variant() {
+    _kv_ver=${1:-}
+    _kv_hsc=${2:-}
+    case " $_kv_hsc " in
+        *" -gui:1 "*) echo "kia"; return 0 ;;
+        *" -gui:3 "*) echo "kia_blue"; return 0 ;;
+    esac
+    _kv_share=${IONIQ_APP_SHARE_DIR:-/app/share/AppHomeScreen}
+    if [ -d "$_kv_share/qml_eco3.0" ] && [ ! -d "$_kv_share/qml_new2.0" ]; then
+        echo "kia_blue"; return 0
+    fi
+    case "$_kv_ver" in
+        CV_E*|CV.*|CV*|MV*) echo "kia_blue"; return 0 ;;
+    esac
+    echo "kia"
 }
 
 # Best-effort vehicle brand detection using read-only firmware metadata (POSIX /bin/sh).
@@ -234,17 +262,28 @@ is_brand_mode() {
 #      real Kia EV6 units report CV_E.EUR.S5W_L... / CV.EUR.S5W_L... (no literal "kia"!).
 #   2. Default Device Name in /Data/bluetooth/vbt.conf and /app/data/vbt/VBTConfig.json
 #      (JSON or key=value format).
-#   3. Safe fallback to "hyundai".
-# Note: -gui:3 / qml_eco3.0 is shared across Hyundai AND Kia eco3.0 builds, so it is NOT used.
+#   3. Unified 5W.XXX firmware AppHomeScreen buyer flag (-by:1 = Kia, -by:0/-by:2 = Hyundai/Genesis).
+#   4. Safe fallback to "hyundai".
 detect_brand() {
-    # 1. Firmware chassis prefixes (uppercased; e.g. CV_E/CV=EV6, SG2=Niro, CE=IONIQ 6, NE=IONIQ 5)
+    _hsc=${IONIQ_HOMESCREEN_CMDLINE:-}
+    if [ -z "$_hsc" ]; then
+        _hp=$(pidof AppHomeScreen 2>/dev/null | awk '{print $1}')
+        if [ -n "$_hp" ] && [ -r "/proc/$_hp/cmdline" ]; then
+            _hsc=$(tr '\0' ' ' < "/proc/$_hp/cmdline" 2>/dev/null || true)
+        fi
+    fi
+
+    # 1. Firmware chassis prefixes (uppercased; e.g. CV_E/CV=EV6, SG2=Niro, CE=IONIQ 6, NE=IONIQ 5, JW/JX/JK/RG3/IK=Genesis)
+    _ver=""
     for _vf in ${IONIQ_VERSION_FILE:-/etc/version.txt /app/share/version/*}; do
         [ -f "$_vf" ] || continue
         _ver=$(sed -n '1p' "$_vf" 2>/dev/null | tr -d '\r\n' | tr '[:lower:]' '[:upper:]')
         case "$_ver" in
+            JW*|JX*|JK*|RG3*|IK*)
+                echo "genesis"; return 0 ;;
             CV_E*|CV.*|CV*|SG2*|MV*|NQ5*|DL3*|DE*|QL*|CD*|MQ4*|SK3*|KA4*|JA*|YB*|SP2*|CK*|SV*|SW*)
-                echo "kia"; return 0 ;;
-            CE*|NE*|AX*|OS*|SX2*|NX4*|TM*|MX5*|CN7*|PD*|BC3*|AC3*|DN8*|US4*|AE*|JX*|JK*|RG3*|IK*)
+                detect_kia_variant "$_ver" "$_hsc"; return 0 ;;
+            CE*|NE*|AX*|OS*|SX2*|NX4*|TM*|MX5*|CN7*|PD*|BC3*|AC3*|DN8*|US4*|AE*)
                 echo "hyundai"; return 0 ;;
         esac
     done
@@ -260,24 +299,20 @@ detect_brand() {
         _vbt_lc=$(printf '%s' "$_vbt" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
         case "$_vbt_lc" in ''|soul) continue ;; esac
         case "$_vbt_lc" in
+            *genesis*|*gv60*|*gv70*|*gv80*|*g70*|*g80*|*g90*)
+                echo "genesis"; return 0 ;;
             *kia*|*ev6*|*ev9*|*ev3*|*ev4*|*ev5*|*niro*|*sportage*|*xceed*|*proceed*|*ceed*|*sorento*|*soul*|*seltos*|*stinger*|*carnival*|*picanto*|*stonic*|*rio*|*k5*|*k8*|*optima*|*forte*|*telluride*)
-                echo "kia"; return 0 ;;
-            *hyundai*|*ioniq*|*inster*|*kona*|*tucson*|*santa*|*elantra*|*avante*|*sonata*|*i10*|*i20*|*i30*|*bayon*|*staria*|*palisade*|*venue*|*nexo*|*veloster*|*casper*|*genesis*|*gv60*|*gv70*|*gv80*|*g70*|*g80*|*g90*)
+                detect_kia_variant "$_ver" "$_hsc"; return 0 ;;
+            *hyundai*|*ioniq*|*inster*|*kona*|*tucson*|*santa*|*elantra*|*avante*|*sonata*|*i10*|*i20*|*i30*|*bayon*|*staria*|*palisade*|*venue*|*nexo*|*veloster*|*casper*)
                 echo "hyundai"; return 0 ;;
         esac
     done
 
-    # 3. Unified 5W.XXX firmware AppHomeScreen buyer flag (-by:1 = E_BUYER_KMC Kia, -by:0/-by:2 = Hyundai/Genesis)
-    _hsc=${IONIQ_HOMESCREEN_CMDLINE:-}
-    if [ -z "$_hsc" ]; then
-        _hp=$(pidof AppHomeScreen 2>/dev/null | awk '{print $1}')
-        if [ -n "$_hp" ] && [ -r "/proc/$_hp/cmdline" ]; then
-            _hsc=$(tr '\0' ' ' < "/proc/$_hp/cmdline" 2>/dev/null || true)
-        fi
-    fi
+    # 3. Unified 5W.XXX firmware AppHomeScreen buyer/GUI flag (-by:1 = Kia, -by:2/-gui:2 = Genesis, -by:0 = Hyundai)
     case " $_hsc " in
-        *" -by:1 "*) echo "kia"; return 0 ;;
-        *" -by:0 "*|*" -by:2 "*) echo "hyundai"; return 0 ;;
+        *" -by:2 "*|*" -gui:2 "*) echo "genesis"; return 0 ;;
+        *" -by:1 "*) detect_kia_variant "$_ver" "$_hsc"; return 0 ;;
+        *" -by:0 "*) echo "hyundai"; return 0 ;;
     esac
 
     # 4. Default fallback when no signature matches
@@ -291,13 +326,18 @@ detect_model() {
         [ -f "$_vf" ] || continue
         case "$(sed -n '1p' "$_vf" 2>/dev/null)" in CN7*) echo "elantra"; return 0 ;; esac
     done
-    # unified 5W.XXX firmware: only the Bluetooth name tells the car
+    # unified 5W.XXX firmware: only the Bluetooth name tells the car. Early in some boots it is still
+    # LG's placeholder "Soul", or missing: then the Elantra seen before is still an Elantra.
+    _named=""
     for _cf in "${IONIQ_VBT_CONF:-/Data/bluetooth/vbt.conf}" "${IONIQ_VBT_JSON:-/app/data/vbt/VBTConfig.json}"; do
         [ -f "$_cf" ] || continue
         case "$(sed -n 's/.*Default Device Name"\{0,1\}[[:space:]]*[:=][[:space:]]*"\{0,1\}\([^",]*\).*/\1/p' "$_cf" 2>/dev/null)" in
             *[Ee]lantra*|*ELANTRA*|*[Aa]vante*|*AVANTE*) echo "elantra"; return 0 ;;
+            ''|[Ss][Oo][Uu][Ll]) ;;
+            *) _named=1 ;;
         esac
     done
+    [ -n "$_named" ] || [ "$(get_model)" != "elantra" ] || { echo "elantra"; return 0; }
     _hsc=${IONIQ_HOMESCREEN_CMDLINE:-}
     if [ -z "$_hsc" ]; then
         _hp=$(pidof AppHomeScreen 2>/dev/null | awk '{print $1}')
@@ -321,7 +361,7 @@ get_brand_mode() {
 get_detected_brand() {
     _db=$(sed -n 's/^DETECTED_BRAND=//p' "$SETTINGS_FILE" 2>/dev/null | tr -d '\r' | sed -n '1p')
     case "$_db" in
-        kia|hyundai) echo "$_db" ;;
+        kia|kia_blue|genesis|hyundai) echo "$_db" ;;
         *) echo "hyundai" ;;
     esac
 }
@@ -330,20 +370,34 @@ get_detected_brand() {
 get_brand() {
     _bm=$(get_brand_mode)
     case "$_bm" in
-        kia|hyundai) echo "$_bm" ;;
+        kia|kia_blue|genesis|hyundai) echo "$_bm" ;;
         *) get_detected_brand ;;
     esac
 }
 
-brand_name()         { if [ "$(get_brand)" = "kia" ]; then echo "Kia"; else echo "Hyundai"; fi; }
-brand_name_s()       { if [ "$(get_brand)" = "kia" ]; then echo "Kias"; else echo "Hyundais"; fi; }
-brand_connect_name() { if [ "$(get_brand)" = "kia" ]; then echo "Kia Connect"; else echo "Bluelink"; fi; }
+brand_name()         { _b=$(get_brand); if is_kia_brand "$_b"; then echo "Kia"; elif is_genesis_brand "$_b"; then echo "Genesis"; else echo "Hyundai"; fi; }
+brand_name_s()       { _b=$(get_brand); if is_kia_brand "$_b"; then echo "Kias"; elif is_genesis_brand "$_b"; then echo "Genesis vehicles"; else echo "Hyundais"; fi; }
+brand_connect_name() { _b=$(get_brand); if is_kia_brand "$_b"; then echo "Kia Connect"; elif is_genesis_brand "$_b"; then echo "Genesis Connected Services"; else echo "Bluelink"; fi; }
 brand_app_name() {
-    if [ "$(get_brand)" = "kia" ]; then echo "Kia Control"
-    elif [ "$(get_model)" = "elantra" ] || [ "$(get_model)" = "hyundai" ]; then echo "Hyundai Control"
-    else echo "IONIQ Control"; fi
+    _b=$(get_brand)
+    if is_kia_brand "$_b"; then _pfx="Kia"
+    elif is_genesis_brand "$_b"; then _pfx="Genesis"
+    elif [ "$(get_model)" = "elantra" ] || [ "$(get_model)" = "hyundai" ]; then _pfx="Hyundai"
+    else _pfx="IONIQ"; fi
+    case "$(get_lang)" in
+        da) printf '%s Kontrol\n' "$_pfx" ;;
+        de) printf '%s Steuerung\n' "$_pfx" ;;
+        es) printf 'Control %s\n' "$_pfx" ;;
+        fr) printf 'Contrôle %s\n' "$_pfx" ;;
+        it) printf 'Controllo %s\n' "$_pfx" ;;
+        pl) printf 'Sterowanie %s\n' "$_pfx" ;;
+        sk) printf 'Ovládanie %s\n' "$_pfx" ;;
+        sv) printf '%s Kontroll\n' "$_pfx" ;;
+        tr) printf '%s Kontrol\n' "$_pfx" ;;
+        *)  printf '%s Control\n' "$_pfx" ;;
+    esac
 }
-brand_tools_name()   { if [ "$(get_brand)" = "kia" ]; then echo "Kia Tools"; else echo "IONIQ Tools"; fi; }
+brand_tools_name()   { _b=$(get_brand); if is_kia_brand "$_b"; then echo "Kia Tools"; elif is_genesis_brand "$_b"; then echo "Genesis Tools"; else echo "IONIQ Tools"; fi; }
 
 # Update $_base/brand and fallback icon PNGs only when the active brand changed (or files missing).
 sync_brand_assets() {
@@ -352,8 +406,11 @@ sync_brand_assets() {
     _prev=""
     [ -f "$_base/brand" ] && _prev=$(sed -n '1p' "$_base/brand" 2>/dev/null | tr -d '\r\n')
     write_if_changed "$_base/brand" "$_ab"
+    _isuf="$_ab"
+    [ "$_ab" = "kia_blue" ] && _isuf="kia_night"
     for _icon in control terminal; do
-        _src="$_base/ui/icon_ioniq_${_icon}_${_ab}.png"
+        _src="$_base/ui/icon_ioniq_${_icon}_${_isuf}.png"
+        [ -f "$_src" ] || _src="$_base/ui/icon_ioniq_${_icon}_kia.png"
         _dst="$_base/ui/icon_ioniq_${_icon}.png"
         if [ -f "$_src" ] && { [ "$_prev" != "$_ab" ] || [ ! -f "$_dst" ]; }; then
             cp -f "$_src" "$_dst.tmp.$$" 2>/dev/null && \
@@ -378,12 +435,30 @@ run_detect_and_sync() {
     save_setting LANG_MODE "$_lm"
     save_setting LANG "$_al"
     case "$_bm" in
-        kia|hyundai) _ab="$_bm" ;;
+        kia|kia_blue|genesis|hyundai) _ab="$_bm" ;;
         *) _ab="$_db" ;;
     esac
     write_if_changed "${SETTINGS_FILE%/*}/model" "$(detect_model)"
     sync_brand_assets "$_ab"
     sync_lang_mirror "$_al"
+}
+
+# msgs_json <prefix> <key...>: "key":"text",... of the messages <prefix><key>, in one go. Fails when one of them is not in
+# the current language or needs more than copying (a brand token, a format, an escape): then msg has to do it.
+msgs_json() {
+    MP=$1; shift
+    MP="$MP" MK="$*" awk '
+        BEGIN { p = ENVIRON["MP"]; n = split(ENVIRON["MK"], k, " "); for (i = 1; i <= n; i++) want[p k[i]] = 1 }
+        { e = index($0, "="); key = substr($0, 1, e - 1) }
+        e && (key in want) && !(key in text) { text[key] = substr($0, e + 1) }
+        END {
+            for (i = 1; i <= n; i++) {
+                v = text[p k[i]]
+                if (v == "" || v ~ /[@%\\"\t\r]/) exit 1
+                out = out sep "\"" k[i] "\":\"" v "\""; sep = ","
+            }
+            printf "%s", out
+        }' "$LANG_DIR/lang_$(get_lang).txt" 2>/dev/null
 }
 
 # msg <key> [printf args...]: look up message in current language (fallback: English),
@@ -393,19 +468,23 @@ msg() {
     _k=$1; shift
     _t=$(sed -n "s/^$_k=//p" "$LANG_DIR/lang_$(get_lang).txt" 2>/dev/null)
     [ -n "$_t" ] || _t=$(sed -n "s/^$_k=//p" "$LANG_DIR/lang_en.txt" 2>/dev/null)
-    _ab=$(get_brand)
-    if [ "$_ab" = "kia" ]; then
-        _bn="Kia"; _bs="Kias"; _cn="Kia Connect"; _tn="Kia Tools"
-    else
-        _bn="Hyundai"; _bs="Hyundais"; _cn="Bluelink"; _tn="IONIQ Tools"
-    fi
-    _an=$(brand_app_name)
-    _t=$(printf '%s' "$_t" | sed \
-        -e "s/@BRAND_S@/$_bs/g" \
-        -e "s/@BRAND@/$_bn/g" \
-        -e "s/@CONNECT@/$_cn/g" \
-        -e "s/@APP@/$_an/g" \
-        -e "s/@TOOLS@/$_tn/g")
+    case "$_t" in *@*)     # brand and app name take some 30 processes, and few texts have them
+        _ab=$(get_brand)
+        if is_kia_brand "$_ab"; then
+            _bn="Kia"; _bs="Kias"; _cn="Kia Connect"; _tn="Kia Tools"
+        elif is_genesis_brand "$_ab"; then
+            _bn="Genesis"; _bs="Genesis vehicles"; _cn="Genesis Connected Services"; _tn="Genesis Tools"
+        else
+            _bn="Hyundai"; _bs="Hyundais"; _cn="Bluelink"; _tn="IONIQ Tools"
+        fi
+        _an=$(brand_app_name)
+        _t=$(printf '%s' "$_t" | sed \
+            -e "s/@BRAND_S@/$_bs/g" \
+            -e "s/@BRAND@/$_bn/g" \
+            -e "s/@CONNECT@/$_cn/g" \
+            -e "s/@APP@/$_an/g" \
+            -e "s/@TOOLS@/$_tn/g")
+    ;; esac
     # shellcheck disable=SC2059
     printf "${_t:-$_k}" "$@"
 }

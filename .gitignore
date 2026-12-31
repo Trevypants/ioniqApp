@@ -3,4 +3,5 @@ dist/
 *.log
 *.png
 !docs/screenshots/**
+!ui/ev6_home_*.png
 .DS_Store

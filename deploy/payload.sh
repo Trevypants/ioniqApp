@@ -109,6 +109,14 @@ sleep 1
 if [ -n "$USB_MNT" ]; then
     umount -l "$USB_MNT" 2>/dev/null || "$BB_BIN" umount -l "$USB_MNT" 2>/dev/null || true
 fi
+"$BB_BIN" sync 2>/dev/null || sync 2>/dev/null || true
+if dbus-send --system --print-reply --reply-timeout=3000 \
+    --dest=com.lge.car.micom \
+    /Ihu \
+    com.lge.car.micom.ihu.SetHWPeripheralReset \
+    array:byte:0,0 >/dev/null 2>&1; then
+    sleep 3
+fi
 /bin/systemctl --no-block reboot 2>/dev/null || systemctl --no-block reboot 2>/dev/null || true
 sleep 3
 "$BB_BIN" sync 2>/dev/null || sync 2>/dev/null || true
@@ -126,25 +134,29 @@ EOF
 }
 
 # Case-insensitive marker helpers (supports Windows 'New -> Text Document' saving <marker>.txt)
+# Is this file the marker (any case, also with ".txt")? basename and tr for every file and marker were some 3000 processes
+# for a stick with nothing to do, 2 minutes in the car while CarPlay connects: only a name in capitals needs them.
+is_marker() {    # <file> <marker>
+    _im_b=${1##*/}
+    case "$_im_b" in "$2"|"$2.txt") return 0 ;; esac
+    [ ${#_im_b} -eq ${#2} ] || [ ${#_im_b} -eq $((${#2} + 4)) ] || return 1
+    case "$_im_b" in *.[tT][xX][tT]) ;; *.*) return 1 ;; esac
+    case "$_im_b" in *[ABCDEFGHIJKLMNOPQRSTUVWXYZ]*) ;; *) return 1 ;; esac
+    _im_b=$(printf '%s' "$_im_b" | tr 'A-Z' 'a-z')
+    [ "$_im_b" = "$2" ] || [ "$_im_b" = "$2.txt" ]
+}
 find_marker() {
-    _fm_want=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
     for _fm_f in "$usb_root"/*; do
-        [ -f "$_fm_f" ] || continue
-        _fm_b=$(basename "$_fm_f" | tr 'A-Z' 'a-z')
-        if [ "$_fm_b" = "$_fm_want" ] || [ "$_fm_b" = "${_fm_want}.txt" ]; then
-            printf '%s\n' "$_fm_f"
-            return 0
-        fi
+        is_marker "$_fm_f" "$1" && [ -f "$_fm_f" ] || continue
+        printf '%s\n' "$_fm_f"
+        return 0
     done
     return 1
 }
-has_marker() { [ -n "$(find_marker "$1")" ]; }
+has_marker() { find_marker "$1" > /dev/null; }
 consume_marker() {
-    _cm_want=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
     for _cm_f in "$usb_root"/*; do
-        [ -f "$_cm_f" ] || continue
-        _cm_b=$(basename "$_cm_f" | tr 'A-Z' 'a-z')
-        if [ "$_cm_b" = "$_cm_want" ] || [ "$_cm_b" = "${_cm_want}.txt" ]; then
+        if is_marker "$_cm_f" "$1" && [ -f "$_cm_f" ]; then
             mv -f "$_cm_f" "$usb_root/$1.done" 2>/dev/null || rm -f "$_cm_f" 2>/dev/null || true
             if [ -f "$_cm_f" ]; then
                 MARKER_RO=1
@@ -155,12 +167,12 @@ consume_marker() {
     done
 }
 
-notify_popup() {
+notify_popup() {    # <title> <text> [ms]
     _t=$1; _b=$2
     if [ -x /rw_data/ioniqapp/bin/ioniq-popup.sh ]; then
-        /bin/sh /rw_data/ioniqapp/bin/ioniq-popup.sh "$_t" "$_b" 9000 >/dev/null 2>&1 || true
+        /bin/sh /rw_data/ioniqapp/bin/ioniq-popup.sh "$_t" "$_b" "${3:-9000}" >/dev/null 2>&1 || true
     elif [ -f "$usb_root/ioniqapp/bin/ioniq-popup.sh" ]; then
-        /bin/sh "$usb_root/ioniqapp/bin/ioniq-popup.sh" "$_t" "$_b" 9000 >/dev/null 2>&1 || true
+        /bin/sh "$usb_root/ioniqapp/bin/ioniq-popup.sh" "$_t" "$_b" "${3:-9000}" >/dev/null 2>&1 || true
     fi
 }
 
@@ -184,6 +196,22 @@ chain_next() {
 
 has_carplay_payload() {
     [ -f "$usb_root/payload.carplay.sh" ] || [ -f "$usb_root/iap2/payload.sh" ]
+}
+
+# A marker of addioCable, from the list in its own payload.sh on this stick
+addio_setting() {
+    for _as_p in "$usb_root/iap2/payload.sh" "$usb_root/payload.carplay.sh"; do
+        [ -f "$_as_p" ] || continue
+        for _as_m in $(sed -n 's/^MARKERS="\(.*\)"$/\1/p' "$_as_p"); do
+            case "$_as_m" in collect|collect-keep|logs) continue ;; esac
+            has_marker "$_as_m" && return 0
+        done
+        for _as_m in "$usb_root"/aa-dpi-[0-9]* "$usb_root"/aa-precond-soc-[0-9]*; do
+            case "$_as_m" in *.done) ;; *) [ -f "$_as_m" ] && return 0 ;; esac
+        done
+        return 1
+    done
+    return 1
 }
 
 # ---- 1. UNINSTALL (top priority: live, instant rollback, zero reboot) ------------------------
@@ -215,25 +243,43 @@ if has_marker uninstall-ioniqapp || has_marker uninstall-all || has_marker unins
         while ip6tables -D OUTPUT -p tcp --sport 2222 -j ACCEPT 2>/dev/null; do :; done
     fi
     [ -x "$BASE/bin/ioniqapp-boot.sh" ] && /bin/sh "$BASE/bin/ioniqapp-boot.sh" stop 2>/dev/null || true
+    for _hd in /app/share/AppHomeScreen/qml_eco3.0 /app/share/AppHomeScreen/qml_new2.0 /app/share/AppHomeScreen/qml_genesis; do
+        [ -f "$BASE/ui/HomeTiles.sh" ] && [ -d "$_hd" ] && /bin/sh "$BASE/ui/HomeTiles.sh" stop "$_hd" 2>/dev/null || true
+        for _rel in \
+            component/QMenuItemNoDragComp.qml \
+            component/QMenuItemAllowEmpty.qml \
+            component/QMenuItemAllowEmptyComp.qml \
+            component/QCustomizedMenuListAllowEmpty.qml \
+            HomeScreen/Screen_HomeScreen_AllMenus_Rearrange_Adv.qml; do
+            _hf="$_hd/$_rel"
+            if [ -f "$_hf" ] && [ "$(head -n 1 "$_hf" 2>/dev/null || true)" = "// EcoHomeTiles v2 ioniqapp" ]; then
+                while grep -qF " $_hf " /proc/mounts 2>/dev/null; do umount -l "$_hf" 2>/dev/null || break; done
+            fi
+        done
+    done
     pkill -x ioniqappd 2>/dev/null || true
     pkill -x ioniqtermd 2>/dev/null || true
     pkill -x ioniq-carinfo 2>/dev/null || true
     for _m in \
         /app/share/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.qml \
         /app/share/AppHomeScreen/qml_eco3.0/component/QMenuPageNoDrag.qml \
+        /app/share/AppHomeScreen/qml_eco3.0/component/QButtonBatteryHomeItemEco3.qml \
         /app/share/AppStandbyClock/qml_eco3.0/Screen_AppStandbyClock_Confirm_Profile.qml \
         /app/share/AppStandbyClock/qml_eco3.0/Screen_AppStandbyClock_Confirm.qml \
         /app/share/Statusbar/qml_eco3.0/main.qml \
+        /app/share/AppOSDManager/qml_eco3.0/mainOSD.qml \
         /app/share/AppHomeScreen/qml_new2.0/HomeScreen/QHMI_HomeScreenMain_Advanced.qml \
         /app/share/AppHomeScreen/qml_new2.0/component/QMenuPageNoDrag.qml \
         /app/share/AppStandbyClock/new_qml/Screen_AppStandbyClock_Confirm_Profile.qml \
         /app/share/AppStandbyClock/new_qml/Screen_AppStandbyClock_Confirm.qml \
         /app/share/Statusbar/qml_new2.0/main.qml \
+        /app/share/AppOSDManager/qml_new2.0/mainOSD.qml \
         /app/share/AppHomeScreen/qml_genesis/HomeScreen/QHMI_HomeScreenMain_Advanced.qml \
         /app/share/AppHomeScreen/qml_genesis/component/QMenuPageNoDrag.qml \
         /app/share/AppStandbyClock/qml_genesis/Screen_AppStandbyClock_Confirm_Profile.qml \
         /app/share/AppStandbyClock/qml_genesis/Screen_AppStandbyClock_Confirm.qml \
         /app/share/Statusbar/qml_genesis/main.qml \
+        /app/share/AppOSDManager/qml_genesis/mainOSD.qml \
         /app/plugins/CompassWidget/qml/QHMI_CompassWidget_Main_AW.qml \
         /app/plugins/ClockWidget/qml/QHMI_ClockWidget_ScreenMain_AW.qml \
         /app/bin/hyundaiENew.mp4; do
@@ -267,6 +313,7 @@ if has_marker uninstall-ioniqapp || has_marker uninstall-all || has_marker unins
     consume_marker deploy-ioniqapp
     consume_marker deploy-ioniqapp-reboot
     consume_marker collect-ioniqapp
+    consume_marker collect-ioniqapp-keep
     consume_marker uninstall-ioniqapp
     if [ "$COMBINED_UNINSTALL" != "1" ]; then
         consume_marker uninstall-all
@@ -281,11 +328,31 @@ fi
 # ---- 2. PRIVACY-REDACTED LOG & BUG-REPORT COLLECTOR (no reboot) ------------------------------
 WANT_IQ_COLLECT=0
 GENERIC_COLLECT=0
-if has_marker collect-ioniqapp || has_marker diag-ioniqapp || has_marker collect-ioniqapp-keep; then
-    WANT_IQ_COLLECT=1
-elif has_marker collect || has_marker logs || has_marker collect-keep; then
-    WANT_IQ_COLLECT=1
-    GENERIC_COLLECT=1
+if ! has_marker deploy && ! has_marker deploy-all && ! has_marker deploy-ioniqapp && ! has_marker deploy-ioniqapp-reboot; then
+    if has_marker collect-ioniqapp || has_marker diag-ioniqapp || has_marker collect-ioniqapp-keep; then
+        WANT_IQ_COLLECT=1
+    elif has_marker collect || has_marker logs || has_marker collect-keep; then
+        WANT_IQ_COLLECT=1
+        GENERIC_COLLECT=1
+        if ! has_marker collect && ! has_marker logs; then
+            _iq_ckf=$(find_marker collect-keep || true)
+            _iq_ckv=""
+            [ -n "$_iq_ckf" ] && _iq_ckv=$(tr -d '\r\n ' < "$_iq_ckf" 2>/dev/null || true)
+            # Armed by an install, not by a person: not at a start of the car with the stick in it (see addioCable), and
+            # not when the stick is there for a setting of addioCable, which must not wait for a report
+            if [ "$_iq_ckv" = "auto" ] && addio_setting; then
+                WANT_IQ_COLLECT=0
+                GENERIC_COLLECT=0
+            elif [ "$_iq_ckv" = "auto-post-deploy" ] || [ "$_iq_ckv" = "auto" ]; then
+                _iq_up=$(awk '{print int($1)}' "${UPTIME_FILE:-/proc/uptime}" 2>/dev/null || echo 999)
+                case "$_iq_up" in ''|*[!0-9]*) _iq_up=999 ;; esac
+                if [ "$_iq_up" -lt 75 ]; then
+                    WANT_IQ_COLLECT=0
+                    GENERIC_COLLECT=0
+                fi
+            fi
+        fi
+    fi
 fi
 
 if [ "$WANT_IQ_COLLECT" = "1" ]; then
@@ -304,7 +371,7 @@ if [ "$WANT_IQ_COLLECT" = "1" ]; then
     fi
     if [ -n "$COLLECTOR" ]; then
         if [ "$COMBINED_COLLECT" = "1" ]; then
-            COLLECT_NO_POPUP=1 /bin/sh "$COLLECTOR" "$usb_root" >> "$LOG" 2>&1 && COLLECT_OK=1
+            COLLECT_NO_POPUP=1 COLLECT_MORE_FOLLOWS=1 /bin/sh "$COLLECTOR" "$usb_root" >> "$LOG" 2>&1 && COLLECT_OK=1
         else
             COLLECT_DEFER_POPUP=1 /bin/sh "$COLLECTOR" "$usb_root" >> "$LOG" 2>&1 && COLLECT_OK=1
         fi
@@ -377,6 +444,88 @@ if [ "$DO_DEPLOY" = "1" ]; then
         printf '%s\n' "$_pt_name"
     }
 
+    # What is being installed and what not to do meanwhile, on the screen from the first second: with
+    # addioCable on the stick the whole install takes 2-4 minutes and ends with a restart.
+    install_notice() {
+        _in_what="$(resolve_preinstall_tools_name) $(tr -d '\r\n' < "$usb_root/ioniqapp/bin/version.txt" 2>/dev/null)"
+        _in_what=${_in_what% }
+        _in_end=live
+        _in_plus=""
+        [ "$DO_REBOOT" = "1" ] && _in_end=restart
+        if { has_marker deploy || has_marker deploy-all; } && { [ "${IONIQAIO_NO_CHAIN:-0}" = "1" ] || has_carplay_payload; }; then
+            _in_end=long
+            _in_addio=$(sed -n 's/^ADDIO_VERSION=\([A-Za-z0-9._-]*\).*/\1/p' "$usb_root/iap2/iap2_bridge.sh" 2>/dev/null | head -n 1)
+            _in_plus=" (+ addioCable${_in_addio:+ $_in_addio})"    # at the end: the title has room for one name
+        fi
+        _in_lang=en
+        for _in_ls in "$BASE/bin/ioniq-lang.sh" "$usb_root/ioniqapp/bin/ioniq-lang.sh"; do
+            [ -f "$_in_ls" ] || continue
+            SETTINGS_FILE="$BASE/settings.conf"
+            LANG_DIR="${_in_ls%/*}"
+            # shellcheck disable=SC1090
+            . "$_in_ls"
+            if [ -f "$SETTINGS_FILE" ]; then _in_lang=$(get_lang); else _in_lang=$(detect_lang); fi
+            break
+        done
+        # Texts here and not in lang_*.txt: the installed files are from the version before this one.
+        case "$_in_lang" in
+            de) _in_t="$_in_what wird installiert"
+                _in_b="Bitte nichts berühren, den USB-Stick nicht abziehen und das Auto nicht ausschalten."
+                _in_long="Es dauert 2-4 Minuten, danach startet der Bildschirm von selbst neu."
+                _in_restart="Danach startet der Bildschirm von selbst neu."
+                _in_live="Eine Meldung zeigt, wenn es fertig ist." ;;
+            fr) _in_t="Installation : $_in_what"
+                _in_b="Ne touchez à rien, ne retirez pas la clé USB et ne coupez pas la voiture."
+                _in_long="Cela prend 2 à 4 minutes, puis l'écran redémarre tout seul."
+                _in_restart="L'écran redémarre ensuite tout seul."
+                _in_live="Un message s'affiche à la fin." ;;
+            it) _in_t="Installazione: $_in_what"
+                _in_b="Non toccare nulla, non rimuovere la chiavetta USB e non spegnere l'auto."
+                _in_long="Ci vogliono 2-4 minuti, poi lo schermo si riavvia da solo."
+                _in_restart="Poi lo schermo si riavvia da solo."
+                _in_live="Un messaggio avvisa quando ha finito." ;;
+            sv) _in_t="Installerar $_in_what"
+                _in_b="Rör ingenting, ta inte ut USB-minnet och stäng inte av bilen."
+                _in_long="Det tar 2-4 minuter, sedan startar skärmen om av sig själv."
+                _in_restart="Sedan startar skärmen om av sig själv."
+                _in_live="Ett meddelande visas när det är klart." ;;
+            tr) _in_t="Yükleniyor: $_in_what"
+                _in_b="Lütfen hiçbir şeye dokunmayın, USB belleği çıkarmayın ve aracı kapatmayın."
+                _in_long="2-4 dakika sürer, sonra ekran kendiliğinden yeniden başlar."
+                _in_restart="Sonra ekran kendiliğinden yeniden başlar."
+                _in_live="Bitince bir mesaj görünür." ;;
+            pl) _in_t="Trwa instalacja: $_in_what"
+                _in_b="Niczego nie dotykaj, nie wyjmuj pendrive'a i nie wyłączaj auta."
+                _in_long="Potrwa to 2-4 minuty, potem ekran sam uruchomi się ponownie."
+                _in_restart="Potem ekran sam uruchomi się ponownie."
+                _in_live="Po zakończeniu pojawi się komunikat." ;;
+            sk) _in_t="Inštaluje sa: $_in_what"
+                _in_b="Ničoho sa nedotýkajte, nevyťahujte USB kľúč a nevypínajte auto."
+                _in_long="Potrvá to 2-4 minúty, potom sa obrazovka sama reštartuje."
+                _in_restart="Potom sa obrazovka sama reštartuje."
+                _in_live="Po dokončení sa zobrazí správa." ;;
+            es) _in_t="Instalando $_in_what"
+                _in_b="No toque nada, no retire la memoria USB ni apague el coche."
+                _in_long="Tarda de 2 a 4 minutos y después la pantalla se reinicia sola."
+                _in_restart="Después la pantalla se reinicia sola."
+                _in_live="Un mensaje avisa cuando termina." ;;
+            *)  _in_t="Installing $_in_what"
+                _in_b="Please do not touch anything, unplug the USB stick or switch the car off."
+                _in_long="It takes 2-4 minutes, then the screen restarts by itself."
+                _in_restart="The screen then restarts by itself."
+                _in_live="A message shows when it is done." ;;
+        esac
+        # Nothing may be written to the unit before the checks: a first install has no log folder yet
+        [ -d "$BASE/logs" ] || { IONIQAPP_BASE=/tmp/.iq-popup; export IONIQAPP_BASE; }
+        case "$_in_end" in
+            long) notify_popup "$_in_t" "$_in_b $_in_long$_in_plus" 60000 ;;
+            restart) notify_popup "$_in_t" "$_in_b $_in_restart" 15000 ;;
+            *) notify_popup "$_in_t" "$_in_b $_in_live" 10000 ;;
+        esac
+    }
+    ( install_notice ) < /dev/null > /dev/null 2>&1 &
+    _notice_pid=$!
+
     deploy_fail() {
         _df_msg=$1
         log "$_df_msg"
@@ -391,6 +540,7 @@ if [ "$DO_DEPLOY" = "1" ]; then
             echo "3. See IONIQAPP-INSTALL.log on this stick for full details."
         } > "$usb_root/IONIQAPP-INSTALL-FAILED.txt" 2>/dev/null || true
         usb_fsync "$LOG" "$usb_root/IONIQAPP-INSTALL-FAILED.txt" "$usb_root"
+        wait "$_notice_pid" 2>/dev/null || true    # not after this one
         notify_popup "$_df_tools - USB Copy Incomplete" "USB stick files failed verification (unit untouched). Re-extract ZIP and Safely Eject USB."
         exit 1
     }
@@ -517,23 +667,41 @@ if [ "$DO_DEPLOY" = "1" ]; then
     WAS_INSTALLED=0
     [ -x /rw_data/ioniqapp/bin/ioniqapp-boot.sh ] && WAS_INSTALLED=1
 
-    # Unmount any existing QML overlays across all 3 themes so ioniq-qmlpatch inspects genuine stock QML on '/'
+    # Unmount any existing HomeTiles & QML overlays across all 3 themes so ioniq-qmlpatch inspects genuine stock QML on '/'
+    for _hd in /app/share/AppHomeScreen/qml_eco3.0 /app/share/AppHomeScreen/qml_new2.0 /app/share/AppHomeScreen/qml_genesis; do
+        [ -f /rw_data/ioniqapp/ui/HomeTiles.sh ] && [ -d "$_hd" ] && /bin/sh /rw_data/ioniqapp/ui/HomeTiles.sh stop "$_hd" 2>/dev/null || true
+        for _rel in \
+            component/QMenuItemNoDragComp.qml \
+            component/QMenuItemAllowEmpty.qml \
+            component/QMenuItemAllowEmptyComp.qml \
+            component/QCustomizedMenuListAllowEmpty.qml \
+            HomeScreen/Screen_HomeScreen_AllMenus_Rearrange_Adv.qml; do
+            _hf="$_hd/$_rel"
+            if [ -f "$_hf" ] && [ "$(head -n 1 "$_hf" 2>/dev/null || true)" = "// EcoHomeTiles v2 ioniqapp" ]; then
+                while grep -qF " $_hf " /proc/mounts 2>/dev/null; do umount -l "$_hf" 2>/dev/null || break; done
+            fi
+        done
+    done
     for _m in \
         /app/share/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.qml \
         /app/share/AppHomeScreen/qml_eco3.0/component/QMenuPageNoDrag.qml \
+        /app/share/AppHomeScreen/qml_eco3.0/component/QButtonBatteryHomeItemEco3.qml \
         /app/share/AppStandbyClock/qml_eco3.0/Screen_AppStandbyClock_Confirm_Profile.qml \
         /app/share/AppStandbyClock/qml_eco3.0/Screen_AppStandbyClock_Confirm.qml \
         /app/share/Statusbar/qml_eco3.0/main.qml \
+        /app/share/AppOSDManager/qml_eco3.0/mainOSD.qml \
         /app/share/AppHomeScreen/qml_new2.0/HomeScreen/QHMI_HomeScreenMain_Advanced.qml \
         /app/share/AppHomeScreen/qml_new2.0/component/QMenuPageNoDrag.qml \
         /app/share/AppStandbyClock/new_qml/Screen_AppStandbyClock_Confirm_Profile.qml \
         /app/share/AppStandbyClock/new_qml/Screen_AppStandbyClock_Confirm.qml \
         /app/share/Statusbar/qml_new2.0/main.qml \
+        /app/share/AppOSDManager/qml_new2.0/mainOSD.qml \
         /app/share/AppHomeScreen/qml_genesis/HomeScreen/QHMI_HomeScreenMain_Advanced.qml \
         /app/share/AppHomeScreen/qml_genesis/component/QMenuPageNoDrag.qml \
         /app/share/AppStandbyClock/qml_genesis/Screen_AppStandbyClock_Confirm_Profile.qml \
         /app/share/AppStandbyClock/qml_genesis/Screen_AppStandbyClock_Confirm.qml \
-        /app/share/Statusbar/qml_genesis/main.qml; do
+        /app/share/Statusbar/qml_genesis/main.qml \
+        /app/share/AppOSDManager/qml_genesis/mainOSD.qml; do
         while grep -qF " $_m " /proc/mounts 2>/dev/null; do umount -l "$_m" 2>/dev/null || break; done
     done
 
@@ -549,22 +717,26 @@ if [ "$DO_DEPLOY" = "1" ]; then
                 _hd=/app/share/AppHomeScreen/qml_eco3.0
                 _sd=/app/share/AppStandbyClock/qml_eco3.0
                 _bd=/app/share/Statusbar/qml_eco3.0
+                _od=/app/share/AppOSDManager/qml_eco3.0
                 ;;
             new2.0)
                 _hd=/app/share/AppHomeScreen/qml_new2.0
                 _sd=/app/share/AppStandbyClock/new_qml
                 _bd=/app/share/Statusbar/qml_new2.0
+                _od=/app/share/AppOSDManager/qml_new2.0
                 ;;
             genesis)
                 _hd=/app/share/AppHomeScreen/qml_genesis
                 _sd=/app/share/AppStandbyClock/qml_genesis
                 _bd=/app/share/Statusbar/qml_genesis
+                _od=/app/share/AppOSDManager/qml_genesis
                 ;;
         esac
         [ -f "$_hd/component/QMenuPageNoDrag.qml" ] && [ -f "$_hd/HomeScreen/QHMI_HomeScreenMain_Advanced.qml" ] || continue
         [ -d "$_sd" ] || _sd=""
         [ -d "$_bd" ] || _bd=""
-        if "$PATCHER" "$_hd" "$QML_TMP/$_t" "$_sd" "$_bd" >> "$LOG" 2>&1; then
+        [ -d "$_od" ] || _od=""
+        if "$PATCHER" "$_hd" "$QML_TMP/$_t" "$_sd" "$_bd" "" "" "$_od" >> "$LOG" 2>&1; then
             PATCHED_THEMES=$((PATCHED_THEMES + 1))
             log "patched theme $_t OK"
         else
@@ -614,7 +786,15 @@ if [ "$DO_DEPLOY" = "1" ]; then
         [ -f "$f" ] || continue
         bn=${f##*/}
         case "$bn" in .*) continue ;; esac
-        if ! cp -f "$f" "/rw_data/ioniqapp/ui/$bn"; then
+        if ! cp -f "$f" "/rw_data/ioniqapp/ui/$bn.new" || ! chmod 644 "/rw_data/ioniqapp/ui/$bn.new"; then
+            rm -f "/rw_data/ioniqapp/ui/$bn.new" 2>/dev/null
+            log "ERROR: failed to install ui/$bn"
+            COPY_OK=0
+            continue
+        fi
+        chsmack -a '_' "/rw_data/ioniqapp/ui/$bn.new" 2>/dev/null || true
+        if ! mv -f "/rw_data/ioniqapp/ui/$bn.new" "/rw_data/ioniqapp/ui/$bn"; then
+            rm -f "/rw_data/ioniqapp/ui/$bn.new" 2>/dev/null
             log "ERROR: failed to install ui/$bn"
             COPY_OK=0
         fi
@@ -644,6 +824,8 @@ if [ "$DO_DEPLOY" = "1" ]; then
     rm -rf "$QML_TMP" 2>/dev/null || true
     if [ "$COPY_OK" != "1" ]; then
         log "ERROR: file copy failed - keeping marker intact"
+        wait "${_notice_pid:-}" 2>/dev/null || true
+        notify_popup "$(resolve_preinstall_tools_name) - Not Installed" "Copying the files failed (see IONIQAPP-INSTALL.log). Plug the USB stick in again to retry."
         [ "$WAS_INSTALLED" = "1" ] && /bin/sh /rw_data/ioniqapp/bin/ioniqapp-boot.sh start 2>/dev/null || true
         exit 1
     fi
@@ -694,26 +876,74 @@ if [ "$DO_DEPLOY" = "1" ]; then
         log "seeded /rw_data/lan/authorized_keys from stick"
     fi
 
-    # Install systemd boot unit only if missing or changed (remounts / back to ro right after!)
-    NEED_SVC=0
-    if [ ! -f /etc/systemd/system/ioniqapp.service ] || [ ! -L /etc/systemd/system/multi-user.target.wants/ioniqapp.service ]; then
-        NEED_SVC=1
-    elif ! cmp -s "$usb_root/ioniqapp/systemd/ioniqapp.service" /etc/systemd/system/ioniqapp.service 2>/dev/null; then
-        NEED_SVC=1
-    fi
-    if [ "$NEED_SVC" = "1" ]; then
-        mount -o remount,rw / 2>/dev/null || true
-        mkdir -p /etc/systemd/system/multi-user.target.wants
-        cp -f "$usb_root/ioniqapp/systemd/ioniqapp.service" /etc/systemd/system/ioniqapp.service
-        chmod 644 /etc/systemd/system/ioniqapp.service 2>/dev/null || true
-        command -v chsmack >/dev/null 2>&1 && chsmack -a '_' /etc/systemd/system/ioniqapp.service 2>/dev/null || true
-        ln -sf ../ioniqapp.service /etc/systemd/system/multi-user.target.wants/ioniqapp.service
-        systemctl daemon-reload 2>/dev/null || true
+    # Install systemd boot unit only if missing or changed (remounts / back to ro right after!).
+    # Retries up to 5 times in case / is transiently busy or ro during early-boot AIO USB inserts.
+    install_systemd_service() {
+        _svc_src=$1
+        _svc_dir=${IONIQ_TEST_SVC_DIR:-/etc/systemd/system}
+        _svc_dst="$_svc_dir/ioniqapp.service"
+        _svc_wants="$_svc_dir/multi-user.target.wants"
+        _svc_link="$_svc_wants/ioniqapp.service"
+        _svc_sleep=${IONIQ_TEST_SVC_SLEEP:-1}
+
+        if [ -f "$_svc_dst" ] && [ -L "$_svc_link" ] && cmp -s "$_svc_src" "$_svc_dst" 2>/dev/null; then
+            log "ioniqapp.service already up to date"
+            return 0
+        fi
+
+        _svc_ok=0
+        _svc_try=0
+        while [ "$_svc_try" -lt 5 ]; do
+            _svc_try=$((_svc_try + 1))
+            if [ -z "${IONIQ_TEST_SVC_DIR:-}" ]; then
+                mount -o remount,rw / 2>/dev/null || "$BB" mount -o remount,rw / 2>/dev/null || true
+            elif [ -n "${IONIQ_TEST_REMOUNT_CMD:-}" ]; then
+                "$IONIQ_TEST_REMOUNT_CMD" rw "$_svc_try" || true
+            fi
+            _svc_tmp="$_svc_dst.new.$$"
+            if mkdir -p "$_svc_wants" 2>/dev/null && \
+               cp -f "$_svc_src" "$_svc_tmp" 2>/dev/null && \
+               chmod 644 "$_svc_tmp" 2>/dev/null && \
+               { ! command -v chsmack >/dev/null 2>&1 || chsmack -a '_' "$_svc_tmp" 2>/dev/null || true; } && \
+               { usb_fsync "$_svc_tmp"; mv -f "$_svc_tmp" "$_svc_dst" 2>/dev/null; } && \
+               ln -sf ../ioniqapp.service "$_svc_link" 2>/dev/null && \
+               cmp -s "$_svc_src" "$_svc_dst" 2>/dev/null && \
+               [ -L "$_svc_link" ]; then
+                usb_fsync "$_svc_dst" "$_svc_dir" "$_svc_wants"
+                _svc_ok=1
+                break
+            fi
+            rm -f "$_svc_tmp" 2>/dev/null || true
+            log "WARN: ioniqapp.service install attempt $_svc_try/5 failed - retrying"
+            [ "$_svc_try" -lt 5 ] && [ "$_svc_sleep" != "0" ] && sleep "$_svc_sleep"
+        done
+
+        if [ "$_svc_ok" = "1" ]; then
+            if [ -z "${IONIQ_TEST_SVC_DIR:-}" ]; then
+                systemctl daemon-reload 2>/dev/null || true
+            fi
+            "$BB" sync 2>/dev/null || sync 2>/dev/null || true
+            if [ -z "${IONIQ_TEST_SVC_DIR:-}" ]; then
+                mount -o remount,ro / 2>/dev/null || "$BB" mount -o remount,ro / 2>/dev/null || true
+            elif [ -n "${IONIQ_TEST_REMOUNT_CMD:-}" ]; then
+                "$IONIQ_TEST_REMOUNT_CMD" ro "$_svc_try" || true
+            fi
+            log "installed/updated ioniqapp.service (attempt $_svc_try/5, verified)"
+            return 0
+        fi
+
         "$BB" sync 2>/dev/null || sync 2>/dev/null || true
-        mount -o remount,ro / 2>/dev/null || true
-        log "installed/updated ioniqapp.service"
-    else
-        log "ioniqapp.service already up to date"
+        if [ -z "${IONIQ_TEST_SVC_DIR:-}" ]; then
+            mount -o remount,ro / 2>/dev/null || "$BB" mount -o remount,ro / 2>/dev/null || true
+        elif [ -n "${IONIQ_TEST_REMOUNT_CMD:-}" ]; then
+            "$IONIQ_TEST_REMOUNT_CMD" ro "$_svc_try" || true
+        fi
+        log "ERROR: failed to persist ioniqapp.service after 5 attempts (rootfs rw remount or write failed)"
+        return 1
+    }
+    SVC_INSTALLED=0
+    if install_systemd_service "$usb_root/ioniqapp/systemd/ioniqapp.service"; then
+        SVC_INSTALLED=1
     fi
 
     CARPLAY_DEPLOYING=0
@@ -729,7 +959,11 @@ if [ "$DO_DEPLOY" = "1" ]; then
 
     if [ "$CARPLAY_DEPLOYING" = "1" ]; then
         # Hand over to addioCable deploy + reboot (addioCable arms unified `collect` after deploy completes).
-        log "DONE: IONIQ Tools staged & ioniqapp.service enabled; handing over to addioCable deploy + reboot"
+        if [ "$SVC_INSTALLED" = "1" ]; then
+            log "DONE: IONIQ Tools staged & ioniqapp.service enabled; handing over to addioCable deploy + reboot"
+        else
+            log "WARN: IONIQ Tools staged but ioniqapp.service persistence failed; handing over to addioCable deploy + reboot"
+        fi
         "$BB" sync 2>/dev/null || sync 2>/dev/null || true
         if chain_next; then
             exit 0
@@ -743,14 +977,18 @@ if [ "$DO_DEPLOY" = "1" ]; then
         log "$_skip_msg"
         printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo 0)" "$_skip_msg" >> "$usb_root/INSTALL.log" 2>/dev/null || true
         usb_fsync "$LOG" "$usb_root/INSTALL.log" "$usb_root/deploy-all.done" "$usb_root"
+        wait "${_notice_pid:-}" 2>/dev/null || true
         notify_popup "$_INST_TOOLS - Installed" "$_INST_TOOLS started live; wireless CarPlay/AA skipped (preflight refused — see INSTALL.log)."
         exit 0
     fi
 
-    # Auto-arm collect-ioniqapp (non-empty 2B file) so next USB insert collects diagnostic logs in 1 step!
-    printf '1\n' > "$usb_root/collect-ioniqapp" 2>/dev/null || true
+    # Auto-arm collect-ioniqapp-keep (non-empty file) so every subsequent USB insert collects diagnostic logs!
+    rm -f "$usb_root/collect-ioniqapp" "$usb_root/collect-ioniqapp.txt" 2>/dev/null || true
+    printf 'auto\n' > "$usb_root/collect-ioniqapp-keep" 2>/dev/null || true
 
-    if [ "$DO_REBOOT" = "1" ] && [ "${MARKER_RO:-0}" != "1" ]; then
+    if [ "$DO_REBOOT" = "1" ] && [ "$SVC_INSTALLED" != "1" ]; then
+        log "WARN: reboot skipped, IONIQ Tools would not start after it - starting it live instead"
+    elif [ "$DO_REBOOT" = "1" ] && [ "${MARKER_RO:-0}" != "1" ]; then
         log "installed /rw_data/ioniqapp -> rebooting as requested (collect-ioniqapp armed for next insert)"
         reboot_hu
         exit 0
@@ -765,8 +1003,14 @@ if [ "$DO_DEPLOY" = "1" ]; then
     log "daemon health: $health"
     pkill -x AppHomeScreen 2>/dev/null || true
     pkill -x Statusbar 2>/dev/null || true
-    notify_popup "$_INST_TOOLS - Installed" "$_INST_APP & Terminal installed live! Unplug USB stick and swipe to last Home page."
-    log "DONE: IONIQ Tools installed & Home Screen reloaded (no reboot needed; collect-ioniqapp armed)"
+    wait "${_notice_pid:-}" 2>/dev/null || true
+    if [ "$SVC_INSTALLED" = "1" ]; then
+        notify_popup "$_INST_TOOLS - Installed" "$_INST_APP & Terminal installed live! Unplug USB stick and swipe to last Home page."
+        log "DONE: IONIQ Tools installed & Home Screen reloaded (no reboot needed; collect-ioniqapp armed)"
+    else
+        notify_popup "$_INST_TOOLS - Not Complete" "$_INST_TOOLS runs now, but will not start with the car. Please install it again."
+        log "ERROR: IONIQ Tools runs now, but ioniqapp.service was not saved: it will not start with the car. Install it again."
+    fi
     cat /tmp/ioniqapp-boot.log >> "$LOG" 2>/dev/null || true
     "$BB" sync 2>/dev/null || sync 2>/dev/null || true
     chain_next

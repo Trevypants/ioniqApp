@@ -1,37 +1,12 @@
-#!/usr/bin/env python3
-"""Shared pure-Python PNG encoder, SDF primitives, and dual-brand renderers
-used by ui/gen_icon.py and ui/gen_term_icon.py (zero external dependencies).
-
-Tweak the constants below to adjust brand colors, stroke weight, or neon glow
-for both Home Grid icons in one place.
-"""
+"""PNG encoding, drawing primitives and materials for Home icons."""
 import math
 import os
 import struct
 import zlib
 
-# ---- Editable brand style constants ----
-HYUNDAI_TEAL = (0, 207, 162)    # #00CFA2
-HYUNDAI_CYAN = (0, 164, 235)    # #00A4EB
-
-KIA_HALF_STROKE = 1.25          # ~2.5px tube line weight
-KIA_GLOW_TIGHT_SIGMA = 1.30
-KIA_GLOW_SOFT_SIGMA = 2.65
-KIA_GLOW_TIGHT_W = 0.30
-KIA_GLOW_SOFT_W = 0.11
-KIA_GLOW_VIOLET = (122.0, 34.0, 248.0)
-KIA_GLOW_PINK = (236.0, 34.0, 184.0)
-KIA_CORE_VIOLET = (188.0, 84.0, 255.0)
-KIA_CORE_PINK = (248.0, 78.0, 214.0)
-KIA_SPINE_RGB = (253.0, 232.0, 255.0)
-
 
 def clamp01(v):
     return 0.0 if v < 0.0 else (1.0 if v > 1.0 else v)
-
-
-def lerp(a, b, t):
-    return a + (b - a) * t
 
 
 def make_png(width, height, rgba_bytes):
@@ -70,8 +45,8 @@ def parse_icon_args(argv, default_out):
     if len(args) >= 2 and args[0] == "--brand":
         brand = args[1].lower()
         args = args[2:]
-    if brand not in ("hyundai", "kia"):
-        raise SystemExit(f"Unsupported brand: {brand} (expected hyundai or kia)")
+    if brand not in (*ECO, "kia", "genesis"):
+        raise SystemExit(f"Unsupported brand: {brand}")
     out = args[0] if args else default_out
     return brand, out
 
@@ -99,10 +74,6 @@ def sd_round_rect_outline(px, py, cx, cy, hx, hy, r):
     return abs(out_d + in_d - r)
 
 
-def sd_circle_outline(px, py, cx, cy, r):
-    return abs(math.hypot(px - cx, py - cy) - r)
-
-
 def sd_top_arc(px, py, cx, cy, r, sin_a, cos_a):
     dx = abs(px - cx)
     dy = cy - py
@@ -111,141 +82,68 @@ def sd_top_arc(px, py, cx, cy, r, sin_a, cos_a):
     return math.hypot(dx - r * sin_a, dy - r * cos_a)
 
 
-# ---- Hyundai Gen5W eco3.0 helpers ----
-def hyundai_grad(x, y, w=99, h=99):
-    t = clamp01((x * 0.65 + y * 0.35) / float(w))
-    return (
-        int(HYUNDAI_TEAL[0] + (HYUNDAI_CYAN[0] - HYUNDAI_TEAL[0]) * t),
-        int(HYUNDAI_TEAL[1] + (HYUNDAI_CYAN[1] - HYUNDAI_TEAL[1]) * t),
-        int(HYUNDAI_TEAL[2] + (HYUNDAI_CYAN[2] - HYUNDAI_TEAL[2]) * t),
-    )
+# The two Eco brands use the same cutout. Kia dims the whole fill at night.
+ECO = {
+    "hyundai": ((18, 215, 170), (30, 220, 181), (32, 205, 217), (6, 175, 232), (5, 165, 233)),
+    "kia_day": ((42, 245, 217), (89, 187, 221), (136, 129, 224)),
+    "kia_night": ((46, 185, 175), (64, 133, 179), (81, 80, 182)),
+}
+NEON = ((10, 36, 169), (102, 0, 170), (168, 0, 160))
+SILVER = ((123, 123, 123), (199, 199, 199), (221, 221, 221), (229, 229, 229))
+COPPER = ((144, 96, 87), (219, 170, 155), (240, 194, 188), (224, 180, 169))
+WHITE = (255, 255, 255)
+BLACK = (0, 0, 0)
 
 
-def blend(buf, w, h, x, y, r, g, b, a):
-    if x < 0 or y < 0 or x >= w or y >= h or a <= 0:
-        return
-    idx = (y * w + x) * 4
-    da = buf[idx + 3] / 255.0
-    sa = a / 255.0
-    oa = sa + da * (1.0 - sa)
-    if oa <= 0:
-        return
-    buf[idx] = int((r * sa + buf[idx] * da * (1.0 - sa)) / oa)
-    buf[idx + 1] = int((g * sa + buf[idx + 1] * da * (1.0 - sa)) / oa)
-    buf[idx + 2] = int((b * sa + buf[idx + 2] * da * (1.0 - sa)) / oa)
-    buf[idx + 3] = int(oa * 255)
+def mix(a, b, t):
+    t = clamp01(t)
+    return tuple(lo + (hi - lo) * t for lo, hi in zip(a, b))
 
 
-def draw_rounded_stroke(buf, w, h, x0, y0, rw, rh, rad, stroke, alpha=255):
-    half = stroke / 2.0
-    for y in range(max(0, int(y0 - stroke - 2)), min(h, int(y0 + rh + stroke + 3))):
-        for x in range(max(0, int(x0 - stroke - 2)), min(w, int(x0 + rw + stroke + 3))):
-            d = abs(sd_rounded_rect(x + 0.5, y + 0.5, x0, y0, rw, rh, rad)) - half
-            if d < 0.8:
-                cov = clamp01(0.8 - d)
-                r, g, b = hyundai_grad(x, y, w, h)
-                blend(buf, w, h, x, y, r, g, b, int(alpha * cov))
+def gradient(stops, t):
+    pos = clamp01(t) * (len(stops) - 1)
+    i = min(int(pos), len(stops) - 2)
+    return mix(stops[i], stops[i + 1], pos - i)
 
 
-def draw_rounded_fill(buf, w, h, x0, y0, rw, rh, rad, alpha=255, override_rgb=None):
-    for y in range(max(0, int(y0 - 2)), min(h, int(y0 + rh + 3))):
-        for x in range(max(0, int(x0 - 2)), min(w, int(x0 + rw + 3))):
-            d = sd_rounded_rect(x + 0.5, y + 0.5, x0, y0, rw, rh, rad)
-            if d < 0.8:
-                cov = clamp01(0.8 - d)
-                r, g, b = override_rgb if override_rgb else hyundai_grad(x, y, w, h)
-                blend(buf, w, h, x, y, r, g, b, int(alpha * cov))
+def shade(theme, shape, x, y):
+    # The outline is described in 99px coordinates. Eco leaves a wider margin.
+    scale = 0.83 if theme in ECO else 1.04
+    u = (x - 49.5) / scale
+    v = (y - 49.5) / scale
+    body, accent = shape(u, v, theme)
+    if theme == "kia":
+        # Narrow white filament inside a dark coloured tube, with a soft falloff.
+        d = min(body, accent) * scale
+        base = gradient(NEON, (x - 0.32 * y + 5) / 75)
+        rgb = mix(base, WHITE, 0.32 * clamp01(2.2 - d) + clamp01(1.16 - d))
+        return rgb, max(clamp01(3.6 - d), 0.22 * math.exp(-0.12 * (d - 2) ** 2))
+
+    d = min(body, accent) * scale
+    if d >= 0.5:
+        return BLACK, 0
+    # Sample the same shape towards the light. Only exposed edges cast a shadow.
+    edge = min(shape(u - 0.85, v - 1.55, theme)) * scale
+    rim = min(shape(u + 0.55, v + 0.8, theme)) * scale
+    if theme == "genesis":
+        metal = COPPER if accent < body else SILVER
+        rgb = gradient(metal, (x + 0.16 * y - 15) / 79)
+        grain = 3 * math.sin(2.43 * int(y)) + 1.6 * math.sin(5.6 * y + 0.14 * x)
+        rgb = tuple(c + grain for c in rgb)
+        rgb = mix(rgb, WHITE, 0.8 * clamp01(edge + 0.15))
+        rgb = mix(rgb, BLACK, 0.56 * clamp01(rim + 0.65))
+    else:
+        rgb = gradient(ECO[theme], (y - 0.48 * x + 11) / 74)
+        rgb = mix(rgb, BLACK, 0.40 * clamp01((edge + 1.9) / 3.4))
+        rgb = mix(rgb, WHITE, 0.18 * clamp01(rim + 0.25))
+    return rgb, clamp01(0.5 - d)
 
 
-def draw_circle(buf, w, h, cx, cy, rad, alpha=255, override_rgb=None):
-    for y in range(max(0, int(cy - rad - 2)), min(h, int(cy + rad + 3))):
-        for x in range(max(0, int(cx - rad - 2)), min(w, int(cx + rad + 3))):
-            d = math.hypot(x + 0.5 - cx, y + 0.5 - cy) - rad
-            if d < 0.8:
-                cov = clamp01(0.8 - d)
-                r, g, b = override_rgb if override_rgb else hyundai_grad(x, y, w, h)
-                blend(buf, w, h, x, y, r, g, b, int(alpha * cov))
-
-
-def draw_line(buf, w, h, ax, ay, bx, by, stroke):
-    half = stroke / 2.0
-    x0 = max(0, int(min(ax, bx) - stroke - 2))
-    x1 = min(w, int(max(ax, bx) + stroke + 3))
-    y0 = max(0, int(min(ay, by) - stroke - 2))
-    y1 = min(h, int(max(ay, by) + stroke + 3))
-    for y in range(y0, y1):
-        for x in range(x0, x1):
-            d = sd_segment(x + 0.5, y + 0.5, ax, ay, bx, by) - half
-            if d < 0.8:
-                cov = clamp01(0.8 - d)
-                r, g, b = hyundai_grad(x, y, w, h)
-                blend(buf, w, h, x, y, r, g, b, int(255 * cov))
-
-
-# ---- Kia Gen5W crisp low-bloom neon purple/magenta SDF renderer ----
-def render_kia_sdf(w, h, dist_fn, pink_boost_fn):
-    """Render any single-SDF icon with 4x4 supersampled tube core, filament spine,
-    and restrained two-layer Gaussian neon halo (low bloom for automotive LCDs).
-    """
-    buf = bytearray(w * h * 4)
-    half_stroke = KIA_HALF_STROKE
-    tight_denom = 2.0 * KIA_GLOW_TIGHT_SIGMA * KIA_GLOW_TIGHT_SIGMA
-    soft_denom = 2.0 * KIA_GLOW_SOFT_SIGMA * KIA_GLOW_SOFT_SIGMA
-
-    for y in range(h):
-        for x in range(w):
-            cd = dist_fn(x + 0.5, y + 0.5)
-            # Fast-skip: by triangle inequality, cd > 2.4px guarantees zero core coverage
-            if cd <= 2.4:
-                core_acc = 0.0
-                hot_center_acc = 0.0
-                for sy in range(4):
-                    py = y + (sy + 0.5) * 0.25
-                    for sx in range(4):
-                        px = x + (sx + 0.5) * 0.25
-                        dist = dist_fn(px, py)
-                        core_acc += clamp01(half_stroke + 0.52 - dist)
-                        spine = clamp01(1.02 - dist / 0.88)
-                        hot_center_acc += spine * spine
-                core_a = core_acc / 16.0
-                hot_spine = hot_center_acc / 16.0
-            else:
-                core_a = 0.0
-                hot_spine = 0.0
-
-            gd = max(0.0, cd - half_stroke * 0.7)
-            tx = clamp01((x - 18.0) / 63.0)
-            ty = clamp01((y - 16.0) / 66.0)
-            t_pink = clamp01(0.35 * tx + 0.65 * ty + pink_boost_fn(x, y))
-
-            glow_a = clamp01(
-                math.exp(-(gd * gd) / tight_denom) * KIA_GLOW_TIGHT_W
-                + math.exp(-(gd * gd) / soft_denom) * KIA_GLOW_SOFT_W
-            )
-
-            gl_r = lerp(KIA_GLOW_VIOLET[0], KIA_GLOW_PINK[0], t_pink)
-            gl_g = lerp(KIA_GLOW_VIOLET[1], KIA_GLOW_PINK[1], t_pink)
-            gl_b = lerp(KIA_GLOW_VIOLET[2], KIA_GLOW_PINK[2], t_pink)
-
-            cr_r = lerp(KIA_CORE_VIOLET[0], KIA_CORE_PINK[0], t_pink)
-            cr_g = lerp(KIA_CORE_VIOLET[1], KIA_CORE_PINK[1], t_pink)
-            cr_b = lerp(KIA_CORE_VIOLET[2], KIA_CORE_PINK[2], t_pink)
-
-            sp = clamp01(hot_spine * 0.80)
-            cr_r = lerp(cr_r, KIA_SPINE_RGB[0], sp)
-            cr_g = lerp(cr_g, KIA_SPINE_RGB[1], sp)
-            cr_b = lerp(cr_b, KIA_SPINE_RGB[2], sp)
-
-            out_a = core_a + glow_a * (1.0 - core_a)
-            f_a = int(round(clamp01(out_a) * 255.0))
-            if f_a > 1:
-                idx = (y * w + x) * 4
-                inv_a = 1.0 / out_a
-                out_r = (cr_r * core_a + gl_r * glow_a * (1.0 - core_a)) * inv_a
-                out_g = (cr_g * core_a + gl_g * glow_a * (1.0 - core_a)) * inv_a
-                out_b = (cr_b * core_a + gl_b * glow_a * (1.0 - core_a)) * inv_a
-                buf[idx] = int(round(clamp01(out_r / 255.0) * 255.0))
-                buf[idx + 1] = int(round(clamp01(out_g / 255.0) * 255.0))
-                buf[idx + 2] = int(round(clamp01(out_b / 255.0) * 255.0))
-                buf[idx + 3] = f_a
+def render(shape, theme):
+    buf = bytearray()
+    for y in range(99):
+        for x in range(99):
+            rgb, alpha = shade(theme, shape, x + 0.5, y + 0.5)
+            buf.extend(round(c) for c in rgb)
+            buf.append(round(255 * alpha))
     return buf

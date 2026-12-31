@@ -25,24 +25,43 @@ if [ "$MODE" = "uninstall" ]; then
     ssh "${SSH_OPTS[@]}" "$TARGET" 'sh -s' <<'EOF'
 set -u
 /bin/sh /rw_data/ioniqapp/bin/ioniqapp-boot.sh stop 2>/dev/null || true
+for _hd in /app/share/AppHomeScreen/qml_eco3.0 /app/share/AppHomeScreen/qml_new2.0 /app/share/AppHomeScreen/qml_genesis; do
+    [ -f /rw_data/ioniqapp/ui/HomeTiles.sh ] && [ -d "$_hd" ] && /bin/sh /rw_data/ioniqapp/ui/HomeTiles.sh stop "$_hd" 2>/dev/null || true
+    for _rel in \
+        component/QMenuItemNoDragComp.qml \
+        component/QMenuItemAllowEmpty.qml \
+        component/QMenuItemAllowEmptyComp.qml \
+        component/QCustomizedMenuListAllowEmpty.qml \
+        HomeScreen/Screen_HomeScreen_AllMenus_Rearrange_Adv.qml; do
+        _hf="$_hd/$_rel"
+        if [ -f "$_hf" ] && [ "$(head -n 1 "$_hf" 2>/dev/null || true)" = "// EcoHomeTiles v2 ioniqapp" ]; then
+            while grep -qF " $_hf " /proc/mounts 2>/dev/null; do umount -l "$_hf" 2>/dev/null || break; done
+        fi
+    done
+done
+rm -f /run/ioniqapp-keep.pid     # or it is started again while it is replaced
 pkill -x ioniqappd 2>/dev/null || true
 pkill -x ioniqtermd 2>/dev/null || true
 for _m in \
     /app/share/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.qml \
     /app/share/AppHomeScreen/qml_eco3.0/component/QMenuPageNoDrag.qml \
+    /app/share/AppHomeScreen/qml_eco3.0/component/QButtonBatteryHomeItemEco3.qml \
     /app/share/AppStandbyClock/qml_eco3.0/Screen_AppStandbyClock_Confirm_Profile.qml \
     /app/share/AppStandbyClock/qml_eco3.0/Screen_AppStandbyClock_Confirm.qml \
     /app/share/Statusbar/qml_eco3.0/main.qml \
+    /app/share/AppOSDManager/qml_eco3.0/mainOSD.qml \
     /app/share/AppHomeScreen/qml_new2.0/HomeScreen/QHMI_HomeScreenMain_Advanced.qml \
     /app/share/AppHomeScreen/qml_new2.0/component/QMenuPageNoDrag.qml \
     /app/share/AppStandbyClock/new_qml/Screen_AppStandbyClock_Confirm_Profile.qml \
     /app/share/AppStandbyClock/new_qml/Screen_AppStandbyClock_Confirm.qml \
     /app/share/Statusbar/qml_new2.0/main.qml \
+    /app/share/AppOSDManager/qml_new2.0/mainOSD.qml \
     /app/share/AppHomeScreen/qml_genesis/HomeScreen/QHMI_HomeScreenMain_Advanced.qml \
     /app/share/AppHomeScreen/qml_genesis/component/QMenuPageNoDrag.qml \
     /app/share/AppStandbyClock/qml_genesis/Screen_AppStandbyClock_Confirm_Profile.qml \
     /app/share/AppStandbyClock/qml_genesis/Screen_AppStandbyClock_Confirm.qml \
     /app/share/Statusbar/qml_genesis/main.qml \
+    /app/share/AppOSDManager/qml_genesis/mainOSD.qml \
     /app/bin/hyundaiENew.mp4; do
     while grep -qF " $_m " /proc/mounts 2>/dev/null; do umount -l "$_m" 2>/dev/null || break; done
 done
@@ -86,22 +105,40 @@ command -v chsmack >/dev/null 2>&1 && chsmack -a "_" "$TMP/ioniqapp/bin/ioniq-qm
 WAS_INSTALLED=0
 [ -x /rw_data/ioniqapp/bin/ioniqapp-boot.sh ] && WAS_INSTALLED=1
 
+for _hd in /app/share/AppHomeScreen/qml_eco3.0 /app/share/AppHomeScreen/qml_new2.0 /app/share/AppHomeScreen/qml_genesis; do
+    [ -f /rw_data/ioniqapp/ui/HomeTiles.sh ] && [ -d "$_hd" ] && /bin/sh /rw_data/ioniqapp/ui/HomeTiles.sh stop "$_hd" 2>/dev/null || true
+    for _rel in \
+        component/QMenuItemNoDragComp.qml \
+        component/QMenuItemAllowEmpty.qml \
+        component/QMenuItemAllowEmptyComp.qml \
+        component/QCustomizedMenuListAllowEmpty.qml \
+        HomeScreen/Screen_HomeScreen_AllMenus_Rearrange_Adv.qml; do
+        _hf="$_hd/$_rel"
+        if [ -f "$_hf" ] && [ "$(head -n 1 "$_hf" 2>/dev/null || true)" = "// EcoHomeTiles v2 ioniqapp" ]; then
+            while grep -qF " $_hf " /proc/mounts 2>/dev/null; do umount -l "$_hf" 2>/dev/null || break; done
+        fi
+    done
+done
 for _m in \
     /app/share/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.qml \
     /app/share/AppHomeScreen/qml_eco3.0/component/QMenuPageNoDrag.qml \
+    /app/share/AppHomeScreen/qml_eco3.0/component/QButtonBatteryHomeItemEco3.qml \
     /app/share/AppStandbyClock/qml_eco3.0/Screen_AppStandbyClock_Confirm_Profile.qml \
     /app/share/AppStandbyClock/qml_eco3.0/Screen_AppStandbyClock_Confirm.qml \
     /app/share/Statusbar/qml_eco3.0/main.qml \
+    /app/share/AppOSDManager/qml_eco3.0/mainOSD.qml \
     /app/share/AppHomeScreen/qml_new2.0/HomeScreen/QHMI_HomeScreenMain_Advanced.qml \
     /app/share/AppHomeScreen/qml_new2.0/component/QMenuPageNoDrag.qml \
     /app/share/AppStandbyClock/new_qml/Screen_AppStandbyClock_Confirm_Profile.qml \
     /app/share/AppStandbyClock/new_qml/Screen_AppStandbyClock_Confirm.qml \
     /app/share/Statusbar/qml_new2.0/main.qml \
+    /app/share/AppOSDManager/qml_new2.0/mainOSD.qml \
     /app/share/AppHomeScreen/qml_genesis/HomeScreen/QHMI_HomeScreenMain_Advanced.qml \
     /app/share/AppHomeScreen/qml_genesis/component/QMenuPageNoDrag.qml \
     /app/share/AppStandbyClock/qml_genesis/Screen_AppStandbyClock_Confirm_Profile.qml \
     /app/share/AppStandbyClock/qml_genesis/Screen_AppStandbyClock_Confirm.qml \
-    /app/share/Statusbar/qml_genesis/main.qml; do
+    /app/share/Statusbar/qml_genesis/main.qml \
+    /app/share/AppOSDManager/qml_genesis/mainOSD.qml; do
     while grep -qF " $_m " /proc/mounts 2>/dev/null; do umount -l "$_m" 2>/dev/null || break; done
 done
 
@@ -110,14 +147,15 @@ mkdir -p "$QML_TMP"
 PATCHED_THEMES=0
 for _t in eco3.0 new2.0 genesis; do
     case "$_t" in
-        eco3.0)  _hd=/app/share/AppHomeScreen/qml_eco3.0; _sd=/app/share/AppStandbyClock/qml_eco3.0; _bd=/app/share/Statusbar/qml_eco3.0 ;;
-        new2.0)  _hd=/app/share/AppHomeScreen/qml_new2.0; _sd=/app/share/AppStandbyClock/new_qml; _bd=/app/share/Statusbar/qml_new2.0 ;;
-        genesis) _hd=/app/share/AppHomeScreen/qml_genesis; _sd=/app/share/AppStandbyClock/qml_genesis; _bd=/app/share/Statusbar/qml_genesis ;;
+        eco3.0)  _hd=/app/share/AppHomeScreen/qml_eco3.0; _sd=/app/share/AppStandbyClock/qml_eco3.0; _bd=/app/share/Statusbar/qml_eco3.0; _od=/app/share/AppOSDManager/qml_eco3.0 ;;
+        new2.0)  _hd=/app/share/AppHomeScreen/qml_new2.0; _sd=/app/share/AppStandbyClock/new_qml; _bd=/app/share/Statusbar/qml_new2.0; _od=/app/share/AppOSDManager/qml_new2.0 ;;
+        genesis) _hd=/app/share/AppHomeScreen/qml_genesis; _sd=/app/share/AppStandbyClock/qml_genesis; _bd=/app/share/Statusbar/qml_genesis; _od=/app/share/AppOSDManager/qml_genesis ;;
     esac
     [ -f "$_hd/component/QMenuPageNoDrag.qml" ] && [ -f "$_hd/HomeScreen/QHMI_HomeScreenMain_Advanced.qml" ] || continue
     [ -d "$_sd" ] || _sd=""
     [ -d "$_bd" ] || _bd=""
-    if "$TMP/ioniqapp/bin/ioniq-qmlpatch" "$_hd" "$QML_TMP/$_t" "$_sd" "$_bd"; then
+    [ -d "$_od" ] || _od=""
+    if "$TMP/ioniqapp/bin/ioniq-qmlpatch" "$_hd" "$QML_TMP/$_t" "$_sd" "$_bd" "" "" "$_od"; then
         PATCHED_THEMES=$((PATCHED_THEMES + 1))
     fi
 done

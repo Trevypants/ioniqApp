@@ -51,10 +51,12 @@ export DBUS_SESSION_BUS_ADDRESS
 
 tlen=$(printf '%s' "$TITLE" | wc -c | tr -d ' ')
 blen=$(printf '%s' "$BODY" | wc -c | tr -d ' ')
-# keyID 2001 in noti_popup.xml is ENUMS::E_Type_D (buttonless toast) with empty title/body
-# overrides AND keyNormalPriority=200000 (> 89999), enabling typeD.qml's closePopupWhenPressOut
-# so tapping anywhere on screen dismisses the toast instead of swallowing touches.
-payload="$(le32 1),$(le32 1),$(le32 0),$(le32 2001),$(le32 "$MS"),$(le32 "$tlen"),$(le32 "$blen"),$(le32 0),$(le32 0),$(le32 0)"
+# popupType=0 selects typeA.qml (1-button dialog); keyID=2001 supplies empty XML
+# title/body overrides and keyNormalPriority=200000 (> 89999), enabling
+# closePopupWhenPressOut so tapping outside also dismisses the popup.
+# btnA=1 maps to STR_HOME_OK (localized "OK" in NotificationManager::getBtnString())
+# and enables closePopupbyclick in typeA.qml instead of leaving the button blank.
+payload="$(le32 1),$(le32 1),$(le32 0),$(le32 2001),$(le32 "$MS"),$(le32 "$tlen"),$(le32 "$blen"),$(le32 1),$(le32 0),$(le32 0)"
 tb=$(str_bytes "$TITLE")
 bb=$(str_bytes "$BODY")
 [ -n "$tb" ] && payload="$payload,$tb"

@@ -12,7 +12,11 @@
 #     entire ignition cycle.
 #   - Zero background processes when disabled.
 #
-# Usage: ioniq-autoproj.sh {on|off|state|watcher_state|watch|trip_once|restart|stop}
+# open_when_ready is separate from the setting: the driver pressed a CarPlay button (status bar, Star, IONIQ
+# Control) before the phone was connected, so the projection opens once when it is, unless the driver went
+# to another screen in the meantime.
+#
+# Usage: ioniq-autoproj.sh {on|off|state|watcher_state|watch|trip_once|open_when_ready|restart|stop}
 set -u
 
 PATH=${PATH:-/usr/bin:/bin}:/usr/sbin:/sbin:/usr/bin:/bin
@@ -35,6 +39,12 @@ mkdir -p "$LOGDIR" "$RUNDIR" 2>/dev/null || { LOGDIR=/tmp; RUNDIR=/tmp; }
 FLAG="$BASE/auto_projection"
 LOG="$LOGDIR/autoproj.log"
 PGF="$RUNDIR/autoproj.pgid"
+WAITF="$RUNDIR/autoproj.wait"
+CANCELF="$RUNDIR/autoproj.cancel"     # the driver closed the page; ioniqapp-ctl.sh removes it at the next press
+APPMGR_LOG=${IONIQAPP_APPMGR_LOG:-/log_data/backtrace/AppManager_info.txt}
+WAIT_STEPS=${IONIQ_AUTOPROJ_WAIT_STEPS:-40}
+LOST_STEPS=${IONIQ_AUTOPROJ_LOST_STEPS:-200}    # CarPlay broke off while it was in front: about 5 minutes
+REQUI=${IONIQAPP_IAP2_RUN:-/run/iap2bt}/cpaac.requi
 
 smack_open() {
     command -v chsmack >/dev/null 2>&1 && chsmack -a '_' "$@" 2>/dev/null || true
@@ -101,11 +111,22 @@ ask_appmgr_i32() {
         "com.lge.avn.appmanager.info.$_member" "$@" 2>/dev/null | tail -n 1 | tr -s ' ')
     case "$_out" in
         *"int32 "*)
-            printf '%s\n' "${_out##*int32 }" | awk '{print $1}'
+            _val=$(printf '%s\n' "${_out##*int32 }" | awk '{print $1}')
+            case "$_val" in ''|*[!0-9-]*) return 1 ;; esac
+            printf '%s\n' "$_val"
             return 0
             ;;
     esac
     return 1
+}
+
+# Is a CarPlay session on? Bluetooth goes on beside it, and what it notes in the same file does not end it
+# (link_stage in ioniqappd.c reads it the same way).
+tunnel_is_on() {
+    awk '
+        $2 ~ /^(tunnel_end|tunnel_session_closed|start|waiting_for_phone|shutdown)/ { on = 0; next }
+        $2 ~ /^tunnel_/ { on = 1 }
+        END { exit !on }' "$IAP2_STATE" 2>/dev/null
 }
 
 latest_iap2_stage() {
@@ -130,6 +151,7 @@ cp_session_ready() {
     # tunnel_end / tunnel_session_closed), while still allowing wired USB CarPlay when
     # iap2bt is idle (waiting_for_phone / listen_ok / receiver_info_*).
     if [ -r "$IAP2_STATE" ]; then
+        tunnel_is_on && return 0
         _st=$(latest_iap2_stage || echo "")
         case "$_st" in
             ""|start|mfi_ok|adapter_found|listen_ok*|receiver_info_*|waiting_for_phone)
@@ -208,6 +230,7 @@ stabilize_after_open() {
             _home_stuck=0
             continue
         fi
+        case "$_dr" in 12|25) continue ;; esac      # reversing is no decision about the projection
         if [ "$_dr" = "11" ] || [ "$_dr" = "10" ]; then
             if [ "$_s_rdy" != "1" ]; then
                 log_ap "[$_why_s] $_kind_s session reset during cold-boot stabilization -> waiting to re-open on Home"
@@ -230,6 +253,12 @@ stabilize_after_open() {
     return 0
 }
 
+# The driver has closed the "connecting" box: that goes for this drive too
+trip_cancelled() {
+    [ -e "$CANCELF" ] || return 1
+    log_ap "[$_why] the driver closed the page -> standing down for this trip"
+}
+
 # Polls up to ~120s after boot / ignition wake to auto-foreground projection once on APP_HOME (11).
 # Note: ApplicationManager's com.lge.avn.appmanager.info.ask_drawing_application and
 # ask_appmanager_application take mandatory in-arg `int32:1` (front display plane = 1).
@@ -238,8 +267,10 @@ auto_foreground_for_trip() {
     _step=0
     _saw_home=0
     _attempts=0
+    rm -f "$CANCELF" 2>/dev/null        # from an earlier drive
     while [ "$_step" -lt "$MAX_STEPS" ] && is_enabled; do
         _step=$((_step + 1))
+        trip_cancelled && return 0
         if ! load_session_bus; then
             sleep_poll
             continue
@@ -251,8 +282,9 @@ auto_foreground_for_trip() {
         fi
         _draw=$(ask_appmgr_i32 ask_drawing_application int32:1 || ask_appmgr_i32 ask_appmanager_application int32:1 || echo "")
         case "$_draw" in
-            ""|0|10)
-                # Still booting or on Safety Disclaimer (APP_STANDBY = 10) -> keep waiting
+            ""|0|10|12|25)
+                # Still booting, on Safety Disclaimer (APP_STANDBY = 10), or a camera (12, 25), which gives the
+                # screen back by itself -> keep waiting
                 sleep_poll
                 continue
                 ;;
@@ -286,6 +318,8 @@ auto_foreground_for_trip() {
                 log_ap "[$_why] projection already in foreground (app $_draw2)"
                 return 0
             fi
+            case "$_draw2" in 12|25) continue ;; esac
+            trip_cancelled && return 0
             [ "$_draw2" = "11" ] || { log_ap "[$_why] left Home ($_draw2) before CarPlay switch -> skipped"; return 0; }
             _attempts=$((_attempts + 1))
             "$DBUS_SEND" --session --print-reply --reply-timeout=2500 \
@@ -307,6 +341,8 @@ auto_foreground_for_trip() {
                 log_ap "[$_why] projection already in foreground (app $_draw2)"
                 return 0
             fi
+            case "$_draw2" in 12|25) continue ;; esac
+            trip_cancelled && return 0
             [ "$_draw2" = "11" ] || { log_ap "[$_why] left Home ($_draw2) before Android Auto switch -> skipped"; return 0; }
             _attempts=$((_attempts + 1))
             "$DBUS_SEND" --session --print-reply --reply-timeout=2500 \
@@ -324,6 +360,118 @@ auto_foreground_for_trip() {
     done
     log_ap "[$_why] no projection connected within window -> stayed on Home"
     return 0
+}
+
+front_app() {
+    ask_appmgr_i32 ask_drawing_application int32:1 || ask_appmgr_i32 ask_appmanager_application int32:1
+}
+
+# Is ApplicationManager opening a projection right now? Then a request of ours could only start the next 10 s wait.
+# Its last line is the request, and not older than the 10 s after which it gives up.
+car_is_on_it() {
+    _al=$(tail -c 8192 "$APPMGR_LOG" 2>/dev/null | tr -cd '\11\12\40-\176' |
+        grep -E 'requestShow AppId.*display\[1\]|rollbackTransition \[1\]' | tail -n 1)
+    case "$_al" in *requestShow*'][110]'*|*requestShow*'][111]'*) ;; *) return 1 ;; esac
+    printf '%s %s\n' "$(date '+%H:%M:%S')" "$_al" | awk '
+        function secs(s) { return substr(s, 1, 2) * 3600 + substr(s, 4, 2) * 60 + substr(s, 7, 2) }
+        { i = index($0, "| (20"); if (!i) exit 1
+          d = secs($1) - secs(substr($0, i + 14, 8)); if (d < -43200) d += 86400
+          exit !(d >= -2 && d <= 12) }'
+}
+
+# The session has ended and none has started since. iap2bt may still note receiver_info_* after the end, which
+# cp_session_ready takes for an idle iap2bt with a wired phone.
+link_is_gone() {
+    [ -r "$IAP2_STATE" ] || return 1
+    case "$(tail -n 60 "$IAP2_STATE" 2>/dev/null | awk '$2 != "" && $2 !~ /^(receiver_info_|tap_event)/ { s = $2 } END { print s }')" in
+        tunnel_end*|tunnel_session_closed*) return 0 ;;
+    esac
+    return 1
+}
+
+# Ends the process that waits, if one does, and only that one: something else may have its number by now.
+stop_waiting() {
+    [ -r "$WAITF" ] || return 1
+    _p=$(tr -d '\r\n ' < "$WAITF" 2>/dev/null || echo "")
+    rm -f "$WAITF"      # it ends after its sleep, a new press must not wait for that
+    case "$_p" in ''|*[!0-9]*) return 1 ;; esac
+    if [ ! -r "/proc/$_p/cmdline" ] || tr '\0' ' ' < "/proc/$_p/cmdline" 2>/dev/null | grep -q 'ioniq-autoproj.*open_when_ready'; then
+        kill -TERM "$_p" 2>/dev/null
+        return
+    fi
+    return 1
+}
+
+# A press for Maps or Music: addioCable keeps the wish for 15 s only, and the phone took longer
+page_again() {
+    [ -n "${IONIQ_CP_PAGE+set}" ] && [ "$_step" -gt 3 ] || return 0     # set but empty: CarPlay's own Home
+    printf '%s\n' "$IONIQ_CP_PAGE" > "$REQUI.tmp" 2>/dev/null || return 0
+    chmod 644 "$REQUI.tmp" 2>/dev/null || true
+    if command -v chsmack >/dev/null 2>&1; then chsmack -a '*' "$REQUI.tmp" 2>/dev/null || true; fi
+    mv -f "$REQUI.tmp" "$REQUI" 2>/dev/null || true
+    log_ap "[button] asked for the page ${IONIQ_CP_PAGE:-Home} again"
+}
+
+# About a minute (40 steps of 1.5 s). The last press counts: it may come from another screen or be for the other
+# projection, and it gets its full minute. With an app number only that one is opened: 110 = CarPlay, 111 = Android Auto.
+open_when_ready() {
+    _only=${1:-}
+    load_session_bus || return 1
+    stop_waiting || true
+    # The start screen (10) and the cameras (12, 25) go away by themselves: a press there is meant for what follows.
+    _from=$(front_app) || _from=""      # ApplicationManager may not answer yet right after a start
+    case "$_from" in 0|10|12|25) _from="" ;; esac
+    # With an app number the press was on Home. The driver may already be in the radio when we get here.
+    [ -z "$_only" ] || _from=11
+    echo $$ > "$WAITF"
+    trap '[ "$(cat "$WAITF" 2>/dev/null)" != $$ ] || rm -f "$WAITF"' EXIT
+    trap 'exit 0' TERM INT
+    log_ap "[button] phone not connected yet -> waiting to open it (from app ${_from:-that comes next})"
+    _step=0; _away=0
+    while [ "$_step" -lt "$WAIT_STEPS" ]; do
+        _step=$((_step + 1))
+        sleep_poll
+        [ ! -e "$CANCELF" ] || return 0
+        [ "$(cat "$WAITF" 2>/dev/null)" = $$ ] || return 0      # a later press has taken over
+        _fr=$(front_app) || continue
+        case "$_fr" in
+            110|111)
+                log_ap "[button] projection is already open (app $_fr)"
+                [ "$_fr" != 110 ] || page_again
+                return 0
+                ;;
+            0|10|12|25) continue ;;     # these give the screen back by themselves
+        esac
+        [ -n "$_from" ] || _from=$_fr
+        # The car's own Star function can go to Home at the same press
+        [ "$_fr" = "11" ] && [ "$_step" -le 2 ] && _from=11
+        # Never opened over another screen. It has to stay for 4 checks, in case our own pop-up counts as one
+        if [ "$_fr" != "$_from" ]; then
+            _away=$((_away + 1))
+            [ "$_away" -ge 4 ] || continue
+            log_ap "[button] the driver went from app $_from to $_fr -> not opened"
+            return 0
+        fi
+        _away=0
+        car_is_on_it && continue        # it may give up after 10 s, then it is our turn
+        if [ "$_only" != 111 ] && ! link_is_gone && cp_session_ready; then _app=110; _rsn=41
+        elif [ "$_only" != 110 ] && aa_session_ready; then _app=111; _rsn=42
+        else continue; fi
+        sleep_settle
+        [ "$(front_app)" = "$_from" ] || continue
+        if [ "$_app" = "110" ]; then cp_session_ready || continue; else aa_session_ready || continue; fi
+        car_is_on_it && continue
+        [ ! -e "$CANCELF" ] || return 0
+        [ "$(cat "$WAITF" 2>/dev/null)" = $$ ] || return 0
+        "$DBUS_SEND" --session --print-reply --reply-timeout=2500 \
+            --dest=com.lge.hyundai.avn.appmanager /transition \
+            com.lge.avn.appmanager.screentransition.request \
+            int32:304 "int32:$_app" "int32:$_rsn" int32:1 int32:0 >/dev/null 2>&1 || true
+        [ "$_app" != 110 ] || page_again
+        log_ap "[button] opened app $_app, $_step checks after the press"
+        return 0
+    done
+    log_ap "[button] nothing connected in time -> not opened"
 }
 
 start_watcher() {
@@ -371,12 +519,25 @@ case "${1:-state}" in
     watcher_state)
         is_running && echo "running" || echo "stopped"
         ;;
+    ensure)     # from ioniqapp-boot.sh: only when it should run and does not
+        is_enabled && ! is_running && { log_ap "the watcher is gone - starting it again"; start_watcher; }
+        exit 0
+        ;;
     restart)
         stop_watcher
         is_enabled && start_watcher
         ;;
     stop)
         stop_watcher
+        ;;
+    open_cancel)
+        : > "$CANCELF"      # for one that is only starting and has no file yet
+        stop_waiting && log_ap "[button] the driver closed the page -> not opened"
+        exit 0
+        ;;
+    open_when_ready)
+        [ "${3:-}" != lost ] || WAIT_STEPS=$LOST_STEPS
+        open_when_ready "${2:-}"
         ;;
     trip_once)
         is_enabled || exit 0

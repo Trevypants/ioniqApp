@@ -17,7 +17,7 @@ concurrency:
 jobs:
   checks:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -44,10 +44,12 @@ jobs:
       - name: UI files have no syntax errors
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qtdeclarative5-dev-tools
+          sudo apt-get install -y --no-install-recommends qtdeclarative5-dev-tools qmlscene qml-module-qtquick2 qml-module-qtquick-window2
           /usr/lib/qt5/bin/qmllint ui/*.qml
 
       - name: Shell tests
+        env:
+          QML_LOAD_REQUIRED: "1"   # tests/qml-load.sh must not skip here
         run: for t in tests/*.sh; do echo "== $t"; sh "$t"; done
 
       - name: Cache BusyBox 1.23.2 layer (avoids Docker Hub anonymous pull rate limits)

@@ -183,15 +183,20 @@ def patch_menu_page(src, ui_base="file:///rw_data/ioniqapp/ui"):
             "    property string ioniqBrand: \"hyundai\"\n"
             "    // Icons and name of the two tiles. Hyundai's blue 3D theme (new2.0, started with -gui:1) has its own set.\n"
             "    property string ioniqModel: \"\"\n"
+            "    property string ioniqLang: \"en\"\n"
+            "    property bool ioniqGenesis: Qt.application.arguments.indexOf(\"-gui:2\") >= 0\n"
             "    property bool ioniqNew2: Qt.application.arguments.indexOf(\"-gui:1\") >= 0\n"
             "    function ioniqIconFile(isTerm) {\n"
-            "        var skin = ioniqBrand === \"kia\" ? \"kia\" : ioniqNew2 ? \"new2\" : \"hyundai\"\n"
+            "        var skin = ioniqBrand === \"genesis\" ? \"genesis\" : ioniqBrand === \"kia_blue\" ? \"kia_night\" : ioniqBrand === \"kia\" ? \"kia\" : ioniqNew2 ? \"new2\" : \"hyundai\"\n"
+            "        if (ioniqGenesis) skin = \"genesis\"\n"
             "        if (skin === \"new2\" && !isTerm && ioniqModel === \"elantra\") skin = \"new2_elantra\"\n"
             "        return \"icon_ioniq_\" + (isTerm ? \"terminal_\" : \"control_\") + skin + \".png\"\n"
             "    }\n"
             "    function ioniqTileName(isTerm) {\n"
             "        if (isTerm) return \"Terminal\"\n"
-            "        return ioniqBrand === \"kia\" ? \"Kia Control\" : ioniqNew2 ? \"Hyundai Control\" : \"IONIQ Control\"\n"
+            "        var pfx = (ioniqGenesis || ioniqBrand === \"genesis\") ? \"Genesis\" : (ioniqBrand === \"kia\" || ioniqBrand === \"kia_blue\") ? \"Kia\" : ioniqNew2 ? \"Hyundai\" : \"IONIQ\"\n"
+            "        var tpls = { da: \"%1 Kontrol\", de: \"%1 Steuerung\", es: \"Control %1\", fr: \"Contrôle %1\", it: \"Controllo %1\", pl: \"Sterowanie %1\", sk: \"Ovládanie %1\", sv: \"%1 Kontroll\", tr: \"%1 Kontrol\" }\n"
+            "        return (tpls[ioniqLang] || \"%1 Control\").replace(\"%1\", pfx)\n"
             "    }\n"
             "    property int ioniqControlSlot: -1\n"
             "    property int ioniqTermSlot: -1\n"
@@ -309,6 +314,7 @@ def patch_home_main(src, ui_base="file:///rw_data/ioniqapp/ui"):
             "    property bool ioniqTerminalOpen: false\n"
             "    property string ioniqHomeBrand: \"hyundai\"\n"
             "    property string ioniqHomeModel: \"\"\n"
+            "    property string ioniqHomeLang: \"en\"\n"
             "    function ioniqRefreshModel() {\n"
             "        var xhr = new XMLHttpRequest()\n"
             "        xhr.onreadystatechange = function() {\n"
@@ -316,21 +322,37 @@ def patch_home_main(src, ui_base="file:///rw_data/ioniqapp/ui"):
             "        }\n"
             "        try { xhr.open(\"GET\", \"file:///rw_data/ioniqapp/model\", true); xhr.send(null) } catch (e) {}\n"
             "    }\n"
+            "    function ioniqRefreshLang() {\n"
+            "        var xhr = new XMLHttpRequest()\n"
+            "        xhr.onreadystatechange = function() {\n"
+            "            if (xhr.readyState !== XMLHttpRequest.DONE) return\n"
+            "            var m = (\"\" + xhr.responseText).match(/^LANG=([a-z]{2})\\s*$/m)\n"
+            "            var l = m ? m[1] : (ioniqDetectCarLang() || \"en\")\n"
+            "            if (/^[a-z]{2}$/.test(l)) ioniqHomeLang = l\n"
+            "        }\n"
+            "        try { xhr.open(\"GET\", \"file:///rw_data/ioniqapp/settings.conf\", true); xhr.send(null) } catch (e) {}\n"
+            "    }\n"
             "    property bool ioniqStarArmed: true\n"
             "    property int ioniqStarLastCount: -1\n"
+            "    property bool ioniqStarOld: false\n"
+            "    property var ioniqStarXhr: null\n"
+            "    property int ioniqStarAge: 0\n"
+            "    property bool ioniqStarToggle: false\n"
             "    property double ioniqBgTransitionTs: 0\n"
             "    function ioniqRefreshBrand() {\n"
             "        ioniqRefreshModel()\n"
+            "        ioniqRefreshLang()\n"
             "        var xhr = new XMLHttpRequest()\n"
             "        xhr.onreadystatechange = function() {\n"
             "            if (xhr.readyState !== XMLHttpRequest.DONE) return\n"
             "            var b = (\"\" + xhr.responseText).replace(/\\s+/g, \"\").toLowerCase()\n"
-            "            if (b === \"kia\" || b === \"hyundai\") ioniqHomeBrand = b\n"
+            "            if (b === \"kia\" || b === \"kia_blue\" || b === \"genesis\" || b === \"hyundai\") ioniqHomeBrand = b\n"
             "        }\n"
             "        try { xhr.open(\"GET\", \"file:///rw_data/ioniqapp/brand\", true); xhr.send(null) } catch (e) {}\n"
             "    }\n"
             "    property bool ioniqLangSynced: false\n"
             "    property bool ioniqLangSyncBusy: false\n"
+            "    property bool ioniqLangAgain: false\n"
             "    function ioniqDetectCarLang() {\n"
             "        var tSetup = \"\"\n"
             "        if (typeof TranslationsModel !== \"undefined\" && TranslationsModel) {\n"
@@ -341,6 +363,7 @@ def patch_home_main(src, ui_base="file:///rw_data/ioniqapp/ui"):
             "        }\n"
             "        tSetup = tSetup.toLowerCase()\n"
             "        if (/inställningar/.test(tSetup)) return \"sv\"\n"
+            "        if (/indstillinger/.test(tSetup)) return \"da\"\n"
             "        if (/einstellungen/.test(tSetup)) return \"de\"\n"
             "        if (/paramètres/.test(tSetup)) return \"fr\"\n"
             "        if (/impostazioni/.test(tSetup)) return \"it\"\n"
@@ -372,6 +395,7 @@ def patch_home_main(src, ui_base="file:///rw_data/ioniqapp/ui"):
             "            }\n"
             "        }\n"
             "        if (/inställningar/.test(blob)) return \"sv\"\n"
+            "        if (/indstillinger/.test(blob)) return \"da\"\n"
             "        if (/einstellungen/.test(blob)) return \"de\"\n"
             "        if (/paramètres/.test(blob)) return \"fr\"\n"
             "        if (/impostazioni/.test(blob)) return \"it\"\n"
@@ -385,6 +409,7 @@ def patch_home_main(src, ui_base="file:///rw_data/ioniqapp/ui"):
             "    }\n"
             "    function ioniqSyncCarLangOnce() {\n"
             "        if (ioniqLangSynced || ioniqLangSyncBusy) return\n"
+            "        ioniqLangAgain = false\n"
             "        var det = ioniqDetectCarLang()\n"
             "        if (!det.length) return\n"
             "        ioniqLangSyncBusy = true\n"
@@ -392,7 +417,8 @@ def patch_home_main(src, ui_base="file:///rw_data/ioniqapp/ui"):
             "        xhr.onreadystatechange = function() {\n"
             "            if (xhr.readyState !== XMLHttpRequest.DONE) return\n"
             "            ioniqLangSyncBusy = false\n"
-            "            if (xhr.status === 200) ioniqLangSynced = true\n"
+            "            if (xhr.status === 200) { ioniqLangSynced = true; ioniqRefreshLang() }\n"
+            "            if (ioniqLangAgain) { ioniqLangSynced = false; ioniqSyncCarLangOnce() }    // the car changed its texts meanwhile\n"
             "        }\n"
             "        try {\n"
             "            xhr.open(\"POST\", \"http://127.0.0.1:8787/api/settings/syslang\", true)\n"
@@ -400,7 +426,12 @@ def patch_home_main(src, ui_base="file:///rw_data/ioniqapp/ui"):
             "            xhr.send(\"extra=\" + encodeURIComponent(det))\n"
             "        } catch (e) { ioniqLangSyncBusy = false }\n"
             "    }\n"
-            "    onIoniqControlOpenChanged: { if (!ioniqControlOpen) { ioniqRefreshBrand(); ioniqStarArmed = true } }\n"
+            "    onIoniqControlOpenChanged: { if (!ioniqControlOpen) { ioniqRefreshBrand(); ioniqStarArmed = true; if (!ioniqStarToggle) ioniqPageClosed() } }\n"
+            "    onIoniqTerminalOpenChanged: { if (!ioniqControlOpen && !ioniqTerminalOpen) ioniqPageClosed() }\n"
+            "    // Nobody asks for the key while one of our pages is open. What was pressed there is over when the driver closes it.\n"
+            "    function ioniqPageClosed() {\n"
+            "        if (!(typeof AppHomeModel !== \"undefined\" && AppHomeModel.isAtOtherApp)) ioniqStarOld = true\n"
+            "    }\n"
             "    function ioniqCountEmptySlots(p) {\n"
             "        var m = getPageDisplayListModel(p);\n"
             "        if (!m) return 0;\n"
@@ -427,6 +458,7 @@ def patch_home_main(src, ui_base="file:///rw_data/ioniqapp/ui"):
             "                    enableIoniqControlTile: (allMenuIndex === totalPagesNormalMode - 1)\n"
             "                    ioniqBrand: ioniqHomeBrand\n"
             "                    ioniqModel: ioniqHomeModel\n"
+            "                    ioniqLang: ioniqHomeLang\n"
         ),
         3,
         "QHMI_HomeScreenMain_Advanced.pageIndex",
@@ -447,6 +479,7 @@ def patch_home_main(src, ui_base="file:///rw_data/ioniqapp/ui"):
             "                            ioniqTerminalOpen = true\n"
             "                        } else {\n"
             "                            QML_Handler.qmlSendEvtKey(HMIEVENTS.EVT_MAIN_LIST_ITEMCLICKED, _itemID)\n"
+            "                            ioniqWait.tapped(_itemID)\n"
             "                        }\n"
             "                    }\n"
         ),
@@ -523,10 +556,12 @@ def patch_home_main(src, ui_base="file:///rw_data/ioniqapp/ui"):
             if (AppHomeModel.isAtOtherApp) {{
                 ioniqControlOpen = false
                 ioniqTerminalOpen = false
+            }} else {{
+                ioniqStarArmed = true
             }}
         }}
-        onLanguageChanged: {{ ioniqLangSynced = false; ioniqSyncCarLangOnce() }}
-        onTextUpdateChanged: {{ ioniqLangSynced = false; ioniqSyncCarLangOnce() }}
+        onLanguageChanged: {{ ioniqLangSynced = false; ioniqLangAgain = true; ioniqSyncCarLangOnce() }}
+        onTextUpdateChanged: {{ ioniqLangSynced = false; ioniqLangAgain = true; ioniqSyncCarLangOnce() }}
     }}
 
     Connections {{
@@ -536,19 +571,34 @@ def patch_home_main(src, ui_base="file:///rw_data/ioniqapp/ui"):
     }}
 
     function ioniqCheckStarKey() {{
+        if (ioniqStarXhr) {{    // one at a time: with a backend that hangs they would pile up; given up after 4.5 s
+            ioniqStarAge = ioniqStarAge + 1
+            if (ioniqStarAge < 7) return
+            var gone = ioniqStarXhr
+            ioniqStarXhr = null
+            try {{ gone.abort() }} catch (e) {{}}
+        }}
+        ioniqStarAge = 0
         var xhr = new XMLHttpRequest()
+        ioniqStarXhr = xhr
         xhr.open("GET", "http://127.0.0.1:8787/api/starkey/poll", true)
         xhr.onreadystatechange = function() {{
-            if (xhr.readyState !== XMLHttpRequest.DONE || xhr.status !== 200) return
+            if (xhr.readyState !== XMLHttpRequest.DONE || ioniqStarXhr !== xhr) return
+            ioniqStarXhr = null
+            if (xhr.status !== 200) return
             try {{
                 var d = JSON.parse(xhr.responseText)
                 if (!d || !d.ok) return
-                if (d.brand === "kia" || d.brand === "hyundai") ioniqHomeBrand = d.brand
+                if (d.brand === "kia" || d.brand === "kia_blue" || d.brand === "genesis" || d.brand === "hyundai") ioniqHomeBrand = d.brand
+                if (typeof d.lang === "string" && /^[a-z]{{2}}$/.test(d.lang)) ioniqHomeLang = d.lang
+                ioniqStarToggle = d.toggle === true
                 if (d.armed === false) {{ ioniqStarArmed = false; return }}
                 var cnt = parseInt(d.count, 10)
                 var ts = parseInt(d.ts, 10)
                 if (isNaN(cnt)) return
                 var nowS = Math.floor(Date.now() / 1000)
+                var old = ioniqStarOld || Math.abs(nowS - ts) > 10
+                ioniqStarOld = false
                 if (ioniqStarLastCount === -1) {{
                     ioniqStarLastCount = cnt
                     if (cnt > 0 && ts > 0 && Math.abs(nowS - ts) <= 4) {{
@@ -557,14 +607,14 @@ def patch_home_main(src, ui_base="file:///rw_data/ioniqapp/ui"):
                     }}
                 }} else if (cnt !== ioniqStarLastCount) {{
                     ioniqStarLastCount = cnt
-                    if (cnt > 0) {{
+                    if (cnt > 0 && !old) {{
                         ioniqTerminalOpen = false
-                        ioniqControlOpen = true
+                        ioniqControlOpen = !(ioniqStarToggle && ioniqControlOpen)
                     }}
                 }}
             }} catch (e) {{}}
         }}
-        try {{ xhr.send(null) }} catch (e) {{}}
+        try {{ xhr.send(null) }} catch (e) {{ ioniqStarXhr = null }}
     }}
 
     Timer {{
@@ -572,7 +622,7 @@ def patch_home_main(src, ui_base="file:///rw_data/ioniqapp/ui"):
         interval: 650
         repeat: true
         triggeredOnStart: true
-        running: ioniqStarArmed && !ioniqControlOpen && !ioniqTerminalOpen && !(typeof AppHomeModel !== "undefined" && AppHomeModel.isAtOtherApp)
+        running: ioniqStarArmed && (ioniqStarToggle || !ioniqControlOpen) && !ioniqTerminalOpen && !(typeof AppHomeModel !== "undefined" && AppHomeModel.isAtOtherApp)
         onTriggered: {{ if (!ioniqLangSynced) ioniqSyncCarLangOnce(); ioniqCheckStarKey() }}
         Component.onCompleted: {{ ioniqRefreshBrand(); ioniqSyncCarLangOnce() }}
     }}
@@ -597,6 +647,20 @@ def patch_home_main(src, ui_base="file:///rw_data/ioniqapp/ui"):
             onTriggered: {{ ioniqHomeDrawn.tries = ioniqHomeDrawn.tries + 1; ioniqHomeDrawn.tell(3) }}
         }}
     }}
+
+    Loader {{
+        id: ioniqWait
+        anchors.fill: parent
+        z: 9998
+        source: "{ui_base}/IoniqOpening.qml"
+        function tapped(id) {{ if (item) item.tapped(id) }}
+    }}
+
+    Binding {{
+        target: ioniqWait.item
+        property: "homeGone"
+        value: ioniqControlOpen || ioniqTerminalOpen || (typeof AppHomeModel !== "undefined" && !!AppHomeModel.isAtOtherApp)
+    }}
 }}
 """
     src = src[:idx] + loader_block
@@ -608,12 +672,12 @@ def patch_confirm_profile(src):
         if src.count(req) < 1:
             raise RuntimeError(f"Confirm_Profile anchor missing: {req!r}")
 
-    fc_v11_block = """    id: root
+    fc_v12_block = """    id: root
     visible: true
-    // MOD ioniqFastConfirmV11: hides both preloaded (isComingAppID 0) and active (isComingAppID 10)
+    // MOD ioniqFastConfirmV12: hides both preloaded (isComingAppID 0) and active (isComingAppID 10)
     // frames under idStandbyBackground (z=1000, root.enabled=false), draws a zero-animation 5%-stepped
-    // boot progress bar fed from /tmp/om_bootstat, fires single-press Confirm when enableBtn is ready,
-    // and reveals stock UI on manual profile change, call, popup, driving lockout, or timeout.
+    // boot progress bar fed from /tmp/om_bootstat, waits for Home's 3rd paint (home3) before pressing
+    // Confirm (bounded fail-safe), and reveals stock UI on manual profile change, call, popup, or timeout.
     property bool omAgree: AppStandbyClockModel.isComingAppID === 10
     property bool omEarly: AppStandbyClockModel.isComingAppID === 0
     property bool omFront: AppStandbyClockModel.appIDFromAppMainFront === 10
@@ -621,9 +685,11 @@ def patch_confirm_profile(src):
     property int omPresses: 0
     property int omTicks: 0
     property int omWait: 0
+    property int omHomeWait: 0
     property bool omGone: false
     property bool omShow: false
     property string omSaid: ""
+    onOmAgreeChanged: { if (omAgree) omLoad.ask() }
     onOmFrontChanged: { if (omFront && omGone) omShow = true }
     Binding { target: idStandbyBackground; property: "z"; value: root.omHide ? 1000 : 0 }
     enabled: !omHide
@@ -634,7 +700,8 @@ def patch_confirm_profile(src):
         property int pct: 0
         property int ticks: 0
         property bool asked: false
-        property real part: root.omAgree ? 1.0 : Math.floor((pct > 0 ? pct : Math.min(90, 28 + ticks * 2.5)) / 5) * 0.05
+        property bool homeReady: up.indexOf(" home3 ") >= 0
+        property real part: (root.omAgree && (homeReady || !asked || up.length === 0)) ? 1.0 : Math.floor((pct > 0 ? pct : Math.min(90, 28 + ticks * 2.5)) / 5) * 0.05
         function ask() {
             var x = new XMLHttpRequest()
             x.onreadystatechange = function() {
@@ -645,7 +712,7 @@ def patch_confirm_profile(src):
             }
             try { x.open("GET", "file:///tmp/om_bootstat"); x.send() } catch (e) {}
         }
-        Timer { interval: 1000; repeat: true; running: omLoad.visible && root.omEarly; onTriggered: { omLoad.ticks = omLoad.ticks + 1; omLoad.ask() } }
+        Timer { interval: 1000; repeat: true; running: omLoad.visible && (root.omEarly || (root.omAgree && root.omPresses === 0 && !omLoad.homeReady)); onTriggered: { if (root.omEarly) omLoad.ticks = omLoad.ticks + 1; omLoad.ask() } }
         Component.onCompleted: ask()
         Row {
             anchors.horizontalCenter: parent.horizontalCenter; y: 240; spacing: 64
@@ -665,14 +732,14 @@ def patch_confirm_profile(src):
         }
         Text {
             anchors.horizontalCenter: parent.horizontalCenter; y: 353
-            text: root.omAgree ? "Ready" : "Starting up"; font.pixelSize: 28; font.family: txtDriveSafely.font.family; color: txtDriveSafely.color; opacity: 0.6
+            text: (root.omAgree && (omLoad.homeReady || !omLoad.asked || omLoad.up.length === 0)) ? "Ready" : "Starting up"; font.pixelSize: 28; font.family: txtDriveSafely.font.family; color: txtDriveSafely.color; opacity: 0.6
         }
     }
     Timer {
         interval: 5000; repeat: true; running: root.omEarly && !root.omShow
         onTriggered: {
             root.omWait = root.omWait + 1
-            if (root.omWait === 1) console.log("[3] [IONIQAPP] fastconfirm v11 hidden before agree request")
+            if (root.omWait === 1) console.log("[3] [IONIQAPP] fastconfirm v12 hidden before agree request")
             if (root.omWait >= 24) { console.log("[3] [IONIQAPP] fastconfirm no agree request in 2 min - shown"); root.omShow = true }
         }
     }
@@ -702,6 +769,21 @@ def patch_confirm_profile(src):
                 root.omShow = true
                 return
             }
+            if (!omLoad.homeReady) {
+                if (omLoad.asked && omLoad.up.length > 0) {
+                    if (root.omHomeWait < 30) {
+                        root.omHomeWait = root.omHomeWait + 1
+                        root.omTicks = 0
+                        if (root.omHomeWait === 1) console.log("[3] [IONIQAPP] fastconfirm waiting for Home 3rd paint")
+                        return
+                    }
+                    console.log("[3] [IONIQAPP] fastconfirm Home paint wait cap (18s) - pressing")
+                } else if (root.omHomeWait < 3) {
+                    root.omHomeWait = root.omHomeWait + 1
+                    omLoad.ask()
+                    return
+                }
+            }
             root.omPresses = 1; root.omTicks = 0
             console.log("[3] [IONIQAPP] fastconfirm single press 1")
             root.isPressedConfirm = true
@@ -712,12 +794,12 @@ def patch_confirm_profile(src):
         target: AppStandbyClockModel
         onAccStatusChanged: {
             if (!AppStandbyClockModel.accStatus) {
-                root.omPresses = 0; root.omTicks = 0; root.omWait = 0; root.omGone = false; root.omShow = false; root.isPressedConfirm = false
+                root.omPresses = 0; root.omTicks = 0; root.omWait = 0; root.omHomeWait = 0; root.omGone = false; root.omShow = false; root.isPressedConfirm = false
             }
         }
         onIsPowerOffChanged: {
             if (AppStandbyClockModel.isPowerOff) {
-                root.omPresses = 0; root.omTicks = 0; root.omWait = 0; root.omGone = false; root.omShow = false; root.isPressedConfirm = false
+                root.omPresses = 0; root.omTicks = 0; root.omWait = 0; root.omHomeWait = 0; root.omGone = false; root.omShow = false; root.isPressedConfirm = false
             }
         }
     }
@@ -725,7 +807,7 @@ def patch_confirm_profile(src):
     return replace_exact(
         src,
         "    id: root\n    visible: true\n",
-        fc_v11_block,
+        fc_v12_block,
         1,
         "Confirm_Profile.root_visible",
     )
@@ -912,15 +994,15 @@ def patch_statusbar(src, ui_base="file:///rw_data/ioniqapp/ui", with_precond=Tru
     def bar_btn(name, x_expr, img_name, path, body):
         if is_eco3:
             color_expr = (
-                f"iqBar{name}Area.pressed\n"
-                f"                   ? (AppStatusbarModel.dayNightMode ? SttBar_ConstantModel.TextColorEco3DayPress : SttBar_ConstantModel.TextColorEco3NightPress)\n"
-                f"                   : (AppStatusbarModel.dayNightMode ? SttBar_ConstantModel.TextColorEco3DayNormal : SttBar_ConstantModel.TextColorEco3NightNormal)"
+                f"iqBar{name}Area.pressed"
+                f" ? (AppStatusbarModel.dayNightMode ? SttBar_ConstantModel.TextColorEco3DayPress : SttBar_ConstantModel.TextColorEco3NightPress)"
+                f" : (AppStatusbarModel.dayNightMode ? SttBar_ConstantModel.TextColorEco3DayNormal : SttBar_ConstantModel.TextColorEco3NightNormal)"
             )
         elif is_new2:
             color_expr = (
-                f"AppStatusbarModel.getBuyer === 0\n"
-                f"                   ? (iqBar{name}Area.pressed ? SttBar_ConstantModel.TextColorNewGui4ThPress : SttBar_ConstantModel.TextColorNewNightNormal)\n"
-                f"                   : (AppStatusbarModel.dayNightMode ? (iqBar{name}Area.pressed ? SttBar_ConstantModel.TextColorNewGui4ThPress : SttBar_ConstantModel.TextColorNewDayNormal) : (iqBar{name}Area.pressed ? SttBar_ConstantModel.TextColorNewGui4ThPress : SttBar_ConstantModel.TextColorNewNightNormal))"
+                f"AppStatusbarModel.getBuyer === 0"
+                f" ? (iqBar{name}Area.pressed ? SttBar_ConstantModel.TextColorNewGui4ThPress : SttBar_ConstantModel.TextColorNewNightNormal)"
+                f" : (AppStatusbarModel.dayNightMode ? (iqBar{name}Area.pressed ? SttBar_ConstantModel.TextColorNewGui4ThPress : SttBar_ConstantModel.TextColorNewDayNormal) : (iqBar{name}Area.pressed ? SttBar_ConstantModel.TextColorNewGui4ThPress : SttBar_ConstantModel.TextColorNewNightNormal))"
             )
         else:
             color_expr = "SttBar_ConstantModel.TextColorGenesisNormal"
@@ -928,7 +1010,7 @@ def patch_statusbar(src, ui_base="file:///rw_data/ioniqapp/ui", with_precond=Tru
     // MOD ioniqapp statusbar button: {name}
     Item {{
         id: iqBar{name}
-        visible: ST_DEVICE_WIDTH === 1920
+        visible: iqBarSafeHost && ST_DEVICE_WIDTH === 1920
         width: 84
         height: SttBar_ConstantModel.STATUS_BAR_HEIGHT
         x: {x_expr}
@@ -954,7 +1036,7 @@ def patch_statusbar(src, ui_base="file:///rw_data/ioniqapp/ui", with_precond=Tru
             id: iqBar{name}Area
             anchors.fill: parent
             onClicked: {{
-                if (iqBar{name}.busy) return
+                if (!iqBarSafeHost || iqBar{name}.busy) return
                 iqBar{name}.busy = true
                 iqBar{name}Busy.restart()
                 var xhr = new XMLHttpRequest()
@@ -977,7 +1059,11 @@ def patch_statusbar(src, ui_base="file:///rw_data/ioniqapp/ui", with_precond=Tru
 
     first_x = "Math.min(date.x + date.paintedWidth + 100 - width / 2, rightList.x - width - 8)"
     second_x = "Math.min(iqBarPrecond.x + width, rightList.x - width - 8)"
-    bar_qml = ""
+    bar_qml = """
+    // MOD ioniqapp: AppNavi statically links OpenSSL 1.1.x while Qt5Network links libssl.so.1.0.2;
+    // any XMLHttpRequest inside AppNavi SIGSEGVs in SSL_CTX_new -> never instantiate XHR there.
+    property bool iqBarSafeHost: ((typeof ImageProviderID === "undefined") || (("" + ImageProviderID).toLowerCase().indexOf("navi") < 0)) && ((typeof Qt === "undefined") || !Qt.application || !Qt.application.name || (("" + Qt.application.name).toLowerCase().indexOf("navi") < 0))
+"""
     if with_precond:
         bar_qml += bar_btn("Precond", first_x, "bar_precond.png", "/api/precond/toggle", "extra=bar")
     bar_qml += bar_btn(
@@ -987,6 +1073,58 @@ def patch_statusbar(src, ui_base="file:///rw_data/ioniqapp/ui", with_precond=Tru
         "/api/carplay/front",
         "",
     )
+    bar_qml += """
+    // MOD ioniqapp statusbar: the CarPlay button blinks while CarPlay is being opened, also over other apps
+    SequentialAnimation {
+        id: iqBarOpening
+        property int phase: 0
+        property bool on: phase > 0 && iqBarCarplay.visible
+        running: on
+        loops: Animation.Infinite
+        onOnChanged: if (!on) iqBarCarplay.opacity = 1
+        NumberAnimation { target: iqBarCarplay; property: "opacity"; to: 0.25; duration: 450 }
+        NumberAnimation { target: iqBarCarplay; property: "opacity"; to: 1; duration: 450 }
+    }
+    Timer {
+        id: iqBarOpeningTimer
+        interval: iqBarOpening.phase > 0 ? 1000 : 2000
+        repeat: true
+        property bool bridgeInstalled: true
+        running: iqBarSafeHost && iqBarCarplay.visible && bridgeInstalled
+        property var asked: null
+        property int age: 0
+        onTriggered: {
+            if (!iqBarSafeHost) return
+            if (asked) {    // one at a time, given up after 5 rounds
+                age = age + 1
+                if (age < 5) return
+                var old = asked
+                asked = null
+                iqBarOpening.phase = 0
+                try { old.abort() } catch (e) {}
+            }
+            age = 0
+            var xhr = new XMLHttpRequest()
+            asked = xhr
+            xhr.onreadystatechange = function() {
+                if (xhr.readyState !== XMLHttpRequest.DONE || iqBarOpeningTimer.asked !== xhr) return
+                iqBarOpeningTimer.asked = null
+                var p = 0
+                try {
+                    var d = JSON.parse(xhr.responseText)
+                    if (d && d.installed === false) {
+                        iqBarOpeningTimer.bridgeInstalled = false
+                        iqBarOpening.phase = 0
+                        return
+                    }
+                    p = (d && d.opening) ? d.opening : 0
+                } catch (e) {}
+                iqBarOpening.phase = p
+            }
+            try { xhr.open("GET", "http://127.0.0.1:8787/api/carplay/opening", true); xhr.send(null) } catch (e) { asked = null; iqBarOpening.phase = 0 }
+        }
+    }
+"""
     return src[:idx] + bar_qml + src[idx:]
 
 
@@ -1115,6 +1253,7 @@ def patch_ringlist4g(src, label):
             "                if(myList.currentIndex != AWModel.awListCurrentIndex && isAnimationStarted){\n"
             "                    AWModel.awListCurrentIndex = myList.currentIndex\n"
             "                }\n"
+            "                if(isAnimationStarted) myList.omChosen()\n"
             "                isAnimationStarted = false\n"
             "                myList.currentIndex = Qt.binding(function(){return AWModel.awListCurrentIndex})\n"
         ),
@@ -1140,6 +1279,89 @@ def patch_ringlist4g(src, label):
             "                myList.currentIndex = Qt.binding(function(){return AWModel.awListCurrentIndex})\n"
             "            }\n"
             "        }\n"
+            "\n"
+            "        // MOD ioniqapp: the driver's card is remembered by name. The car hides and shows cards (Map, Media), so the\n"
+            "        // same row can be another card a moment later. Without names (omCardAt gives \"\") nothing here acts.\n"
+            "        property string omWanted: \"\"\n"
+            "        property bool omRowsMoved: false\n"
+            "        property bool omJumped: false\n"
+            "        property int omTries: 0\n"
+            "        function omCardAt(row) {\n"
+            "            var it = (row >= 0 && row < omCards.count) ? omCards.itemAt(row) : null\n"
+            "            return it ? it.card : \"\"\n"
+            "        }\n"
+            "        function omRowOf(card) {\n"
+            "            if(omCardAt(AWModel.awListCurrentIndex) === card) return AWModel.awListCurrentIndex\n"
+            "            for(var i = 0; i < omCards.count; i++) if(omCardAt(i) === card) return i\n"
+            "            return -1\n"
+            "        }\n"
+            "        function omChosen() {\n"
+            "            var card = omCardAt(myList.currentIndex)\n"
+            "            if(card !== \"\") omWanted = card\n"
+            "        }\n"
+            "        function omRowsChanged() {\n"
+            "            omRowsMoved = true\n"
+            "            omJumped = false\n"
+            "            omTries = 0\n"
+            "            omFix.restart()\n"
+            "            omQuiet.restart()\n"
+            "        }\n"
+            "        // Together with a change of the rows it only follows the rows. Alone it is the car's own wish and counts.\n"
+            "        function omIndexMoved() {\n"
+            "            if(omRowsMoved){\n"
+            "                omFix.restart()\n"
+            "            } else {\n"
+            "                omJumped = true\n"
+            "                omQuiet.restart()\n"
+            "            }\n"
+            "        }\n"
+            "        function omRestore() {\n"
+            "            if(omWanted === \"\" || myList.moving || !AWModel.isListReady || omTries >= 3) return\n"
+            "            var row = omRowOf(omWanted)\n"
+            "            if(row < 0 || row >= myList.count) return    // hidden now: it comes back together with its row\n"
+            "            if(AWModel.awListCurrentIndex !== row){\n"
+            "                omTries = omTries + 1\n"
+            "                AWModel.awListCurrentIndex = row\n"
+            "            }\n"
+            "            myList.positionViewAtIndex(row, PathView.Center)\n"
+            "            myList.currentIndex = Qt.binding(function(){return AWModel.awListCurrentIndex})\n"
+            "        }\n"
+            "        Item {\n"
+            "            visible: false\n"
+            "            Repeater {\n"
+            "                id: omCards\n"
+            "                model: String(myList.model).indexOf(\"DelegateModel\") >= 0 ? null : myList.model\n"
+            "                delegate: Item { property string card: (typeof pluginName === \"string\") ? pluginName : \"\" }\n"
+            "                onItemAdded: myList.omRowsChanged()\n"
+            "                onItemRemoved: myList.omRowsChanged()\n"
+            "            }\n"
+            "        }\n"
+            "        Timer {\n"
+            "            id: omFix\n"
+            "            interval: 1\n"
+            "            onTriggered: myList.omRestore()\n"
+            "        }\n"
+            "        Timer {\n"
+            "            id: omQuiet\n"
+            "            interval: myList.omWanted === \"\" ? 2000 : 300    // after a start the cards arrive one by one\n"
+            "            onTriggered: {\n"
+            "                if(myList.moving) return    // again when the finger is gone\n"
+            "                myList.omRowsMoved = false\n"
+            "                if(!AWModel.isListReady || myList.count === 0) return\n"
+            "                var card = myList.omCardAt(AWModel.awListCurrentIndex)\n"
+            "                if(card !== \"\" && (myList.omWanted === \"\" || myList.omJumped)) myList.omWanted = card\n"
+            "                myList.omJumped = false\n"
+            "            }\n"
+            "        }\n"
+            "        Connections {\n"
+            "            target: myList\n"
+            "            onMovingChanged: {\n"
+            "                if(!myList.moving && myList.omRowsMoved){\n"
+            "                    omFix.restart()\n"
+            "                    omQuiet.restart()\n"
+            "                }\n"
+            "            }\n"
+            "        }\n"
         ),
         1,
         label,
@@ -1156,10 +1378,12 @@ def patch_ringlist4g(src, label):
             "            {\n"
             "                myList.positionViewAtIndex(AWModel.awListCurrentIndex, PathView.Center)\n"
             "                myList.currentIndex = Qt.binding(function(){return AWModel.awListCurrentIndex})\n"
+            "                myList.omIndexMoved()\n"
             "            }\n"
             "\n"
             "            onCurrentAWListIndexChanged:\n"
             "            {\n"
+            "                myList.omIndexMoved()\n"
             "                if(!myList.moving && !myList.isAnimationStarted && AWModel.isListReady && myList.count > 0 && AWModel.awListCurrentIndex >= 0 && AWModel.awListCurrentIndex < myList.count){\n"
             "                    if(myList.currentIndex !== AWModel.awListCurrentIndex){\n"
             "                        myList.positionViewAtIndex(AWModel.awListCurrentIndex, PathView.Center)\n"
@@ -1226,7 +1450,7 @@ def run_split(aw_dir, eu_dir, out_dir):
     with open(os.path.join(out_dir, "main_AW.qml"), "w", encoding="utf-8") as f:
         f.write(maw_p)
     meta = [
-        "SPLITPATCH_VER=3",
+        "SPLITPATCH_VER=4",
         f"STOCK_RINGLIST_SHA={rl_sha}",
         f"STOCK_RINGLIST4G_SHA={rl4_sha}",
         f"STOCK_MAIN_AW_SHA={maw_sha}",
@@ -1237,7 +1461,152 @@ def run_split(aw_dir, eu_dir, out_dir):
     print("Patched Split-Screen QML written to", out_dir)
 
 
+def patch_osd_main(src: str) -> str:
+    """Patch AppOSDManager mainOSD.qml for opt-in seat-memory driving popup suppression (#175)."""
+    hdr_anchor = (
+        "Image {\n"
+        "    id : main\n"
+        "    x: 0; y: 0; width: DEVICE_WIDTH; height: ConstantModel.STATUSBAR_HEIGHT\n"
+    )
+    hdr_inject = (
+        hdr_anchor
+        + "    property bool ioniqMuteImsOsd: false\n"
+        + "    function ioniqRefreshMuteIms() {\n"
+        + "        var xhr = new XMLHttpRequest()\n"
+        + "        xhr.onreadystatechange = function() {\n"
+        + "            if (xhr.readyState !== XMLHttpRequest.DONE) return\n"
+        + "            ioniqMuteImsOsd = (\"\" + xhr.responseText).replace(/\\s+/g, \"\") === \"1\"\n"
+        + "        }\n"
+        + "        try { xhr.open(\"GET\", \"file:///rw_data/ioniqapp/mute_ims_osd\", true); xhr.send(null) } catch (e) {}\n"
+        + "    }\n"
+        + "    Component.onCompleted: ioniqRefreshMuteIms()\n"
+        + "    Timer {\n"
+        + "        id: ioniqMuteImsTimer\n"
+        + "        interval: 5000\n"
+        + "        repeat: true\n"
+        + "        running: true\n"
+        + "        onTriggered: ioniqRefreshMuteIms()\n"
+        + "    }\n"
+    )
+    src = replace_exact(src, hdr_anchor, hdr_inject, 1, "mainOSD root header")
+
+    data_anchor = (
+        "            console.log(\"data\");\n"
+        "            osdLoader.source = \"\"\n"
+    )
+    data_inject = (
+        "            console.log(\"data\");\n"
+        "            if (ioniqMuteImsOsd && AppOSDEngine.getId() === 61 && AppOSDEngine.getInfo() === 24 && AppOSDEngine.getEvent() === 50) {\n"
+        "                AppOSDEngine.osdTimeOut(DISPLAY, 1, 61, 0)\n"
+        "                return\n"
+        "            }\n"
+        "            osdLoader.source = \"\"\n"
+    )
+    src = replace_exact(src, data_anchor, data_inject, 1, "mainOSD onOsdData guard")
+    return src
+
+
+def patch_ev_battery(src: str, ui_base: str = "file:///rw_data/ioniqapp/ui") -> str:
+    """Patch QButtonBatteryHomeItemEco3.qml for optional Kia EV6 Home silhouette (addioCable#217)."""
+    prop_anchor = "    property bool checkDayGui: AppHomeModel.dayLightSuffix === \"#GUI_DAY\"\n"
+    prop_inject = (
+        prop_anchor
+        + "    property bool ioniqEv6Home: false\n"
+        + "    function ioniqRefreshEv6Home() {\n"
+        + "        var xhr = new XMLHttpRequest()\n"
+        + "        xhr.onreadystatechange = function() {\n"
+        + "            if (xhr.readyState !== XMLHttpRequest.DONE) return\n"
+        + "            ioniqEv6Home = (\"\" + xhr.responseText).replace(/\\s+/g, \"\") === \"1\"\n"
+        + "        }\n"
+        + "        try { xhr.open(\"GET\", \"file:///rw_data/ioniqapp/ev6_home\", true); xhr.send(null) } catch (e) {}\n"
+        + "    }\n"
+        + "    Component.onCompleted: ioniqRefreshEv6Home()\n"
+        + "    onVisibleChanged: if (visible) ioniqRefreshEv6Home()\n"
+        + "    Timer {\n"
+        + "        id: ioniqEv6HomeTimer\n"
+        + "        interval: 5000\n"
+        + "        repeat: true\n"
+        + "        running: root.visible && !(typeof AppHomeModel !== \"undefined\" && AppHomeModel.isAtOtherApp)\n"
+        + "        onTriggered: ioniqRefreshEv6Home()\n"
+        + "    }\n"
+    )
+    src = replace_exact(src, prop_anchor, prop_inject, 1, "QButtonBatteryHomeItemEco3 properties")
+
+    bg_anchor = (
+        "     Q_ThemeImage {\n"
+        "        id: img_battery_bg_nor_war\n"
+        "        themeSource: isNor ? defineModel.home_ic_battery_bg_nor.replace(\"@\", getImgType()) : defineModel.home_ic_battery_bg_war.replace(\"@\", getImgType())\n"
+        "        height: sourceSize.height\n"
+        "        width: sourceSize.width\n"
+        "    }\n"
+    )
+    bg_inject = (
+        "     Q_ThemeImage {\n"
+        "        id: img_battery_bg_nor_war\n"
+        "        themeSource: isNor ? defineModel.home_ic_battery_bg_nor.replace(\"@\", getImgType()) : defineModel.home_ic_battery_bg_war.replace(\"@\", getImgType())\n"
+        "        height: sourceSize.height\n"
+        "        width: sourceSize.width\n"
+        "        opacity: root.ioniqEv6Home ? 0 : 1\n"
+        "    }\n"
+        "\n"
+        "     Image {\n"
+        "        id: img_battery_bg_ev6\n"
+        "        visible: root.ioniqEv6Home\n"
+        f"        source: root.ioniqEv6Home ? (isNor ? \"{ui_base}/ev6_home_nor.png\" : \"{ui_base}/ev6_home_war.png\") : \"\"\n"
+        "        width: img_battery_bg_nor_war.width\n"
+        "        height: img_battery_bg_nor_war.height\n"
+        "        asynchronous: true\n"
+        "        cache: true\n"
+        "    }\n"
+    )
+    src = replace_exact(src, bg_anchor, bg_inject, 1, "QButtonBatteryHomeItemEco3 bg")
+
+    cov_anchor = (
+        "     Q_ThemeImage {\n"
+        "        id: img_battery_cover\n"
+        "        themeSource: defineModel.home_ic_battery_cover.replace(\"@\", getImgType())\n"
+        "        height: sourceSize.height\n"
+        "        width: sourceSize.width\n"
+        "    }\n"
+    )
+    cov_inject = (
+        "     Q_ThemeImage {\n"
+        "        id: img_battery_cover\n"
+        "        themeSource: defineModel.home_ic_battery_cover.replace(\"@\", getImgType())\n"
+        "        height: sourceSize.height\n"
+        "        width: sourceSize.width\n"
+        "        opacity: root.ioniqEv6Home ? 0 : 1\n"
+        "    }\n"
+        "\n"
+        "     Image {\n"
+        "        id: img_battery_cover_ev6\n"
+        "        visible: root.ioniqEv6Home\n"
+        f"        source: root.ioniqEv6Home ? \"{ui_base}/ev6_home_cover.png\" : \"\"\n"
+        "        width: img_battery_cover.width\n"
+        "        height: img_battery_cover.height\n"
+        "        asynchronous: true\n"
+        "        cache: true\n"
+        "    }\n"
+    )
+    src = replace_exact(src, cov_anchor, cov_inject, 1, "QButtonBatteryHomeItemEco3 cover")
+    return src
+
+
 def main():
+    if len(sys.argv) >= 2 and sys.argv[1] == "--osd":
+        if len(sys.argv) != 4:
+            print(f"Usage: {sys.argv[0]} --osd <in_mainOSD.qml> <out_mainOSD.qml>", file=sys.stderr)
+            sys.exit(2)
+        in_p, out_p = sys.argv[2], sys.argv[3]
+        osd_sha = sha256_file(in_p)
+        with open(in_p, "r", encoding="utf-8") as f:
+            patched = patch_osd_main(f.read())
+        os.makedirs(os.path.dirname(out_p) or ".", exist_ok=True)
+        with open(out_p, "w", encoding="utf-8") as f:
+            f.write(patched)
+        print("  mainOSD.qml stock sha:", osd_sha[:16])
+        return
+
     if len(sys.argv) >= 2 and sys.argv[1] == "--split":
         if len(sys.argv) != 5:
             print(
@@ -1261,6 +1630,7 @@ def main():
     statusbar_dir = sys.argv[4] if len(sys.argv) >= 5 and sys.argv[4] else ""
     ui_base = sys.argv[5] if len(sys.argv) >= 6 and sys.argv[5] else "file:///rw_data/ioniqapp/ui"
     addons, addon_count = load_addons(sys.argv[6] if len(sys.argv) >= 7 and sys.argv[6] else "/rw_data/ioniqapp/addons")
+    osd_dir = sys.argv[7] if len(sys.argv) >= 8 and sys.argv[7] else ""
 
     f_menu = os.path.join(qml_dir, "component", "QMenuPageNoDrag.qml")
     f_home = os.path.join(qml_dir, "HomeScreen", "QHMI_HomeScreenMain_Advanced.qml")
@@ -1287,10 +1657,37 @@ def main():
         f.write(home_patched)
 
     meta_lines = [
-        "QMLPATCH_VER=4",
+        "QMLPATCH_VER=13",
         f"STOCK_MENU_SHA={menu_sha}",
         f"STOCK_HOME_SHA={home_sha}",
     ]
+
+    f_evbat = os.path.join(qml_dir, "component", "QButtonBatteryHomeItemEco3.qml")
+    if os.path.isfile(f_evbat):
+        try:
+            evbat_sha = sha256_file(f_evbat)
+            with open(f_evbat, "r", encoding="utf-8") as f:
+                evbat_patched = patch_ev_battery(f.read(), ui_base=ui_base)
+            with open(os.path.join(out_dir, "QButtonBatteryHomeItemEco3.qml"), "w", encoding="utf-8") as f:
+                f.write(evbat_patched)
+            meta_lines.append(f"STOCK_EVBAT_SHA={evbat_sha}")
+            print("  QButtonBatteryHomeItemEco3.qml stock sha:", evbat_sha[:16])
+        except Exception as exc:
+            print(f"WARN: skipping optional QButtonBatteryHomeItemEco3.qml: {exc}", file=sys.stderr)
+
+    if osd_dir:
+        f_osd = os.path.join(osd_dir, "mainOSD.qml")
+        if os.path.isfile(f_osd):
+            try:
+                osd_sha = sha256_file(f_osd)
+                with open(f_osd, "r", encoding="utf-8") as f:
+                    osd_patched = patch_osd_main(f.read())
+                with open(os.path.join(out_dir, "mainOSD.qml"), "w", encoding="utf-8") as f:
+                    f.write(osd_patched)
+                meta_lines.append(f"STOCK_OSD_SHA={osd_sha}")
+                print("  mainOSD.qml stock sha:", osd_sha[:16])
+            except Exception as exc:
+                print(f"WARN: skipping optional mainOSD.qml: {exc}", file=sys.stderr)
 
     if standby_dir:
         f_cp = os.path.join(standby_dir, "Screen_AppStandbyClock_Confirm_Profile.qml")

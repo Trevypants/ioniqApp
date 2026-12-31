@@ -33,8 +33,9 @@ inet6 fe80::2a0f:ebff:fe12:3456/64 scope link
   1: 000080FE00000000FFEB0F2A563412FE:1B58 000080FE00000000FFEB0F2A563412FE:C001 01
 ap_vendor_elements=6b03000a01dd2200a040000200210606280feb1234560706a1b2c3d4e5f6
 fw=CE_E.EUR.S5W_L.001.001.260128 ref=123e4567-e89b-12d3-a456-426614174000
+iPhoneInfo { x: Some(true), usb_transport_identifier: Some("00008140000A11B22C33D44E") }) end
 LOG
-bad="$PSK|$OLD|$HOME_PSK|$(hex MadeUp)|$(hex Older)|$(hex HomePass)|$(hex Testers)|$NET|Unsaved Net|Secret Oak|53 65 63 72 65 74|(KM8|U5Y)ABC|280feb123456|a1b2c3d4e5f6|112233445566|AABBCCDDEEFF"
+bad="$PSK|$OLD|$HOME_PSK|$(hex MadeUp)|$(hex Older)|$(hex HomePass)|$(hex Testers)|$NET|Unsaved Net|Secret Oak|53 65 63 72 65 74|(KM8|U5Y)ABC|280feb123456|a1b2c3d4e5f6|112233445566|AABBCCDDEEFF|00008140000A11B2"
 grep -qiE "$bad" "$tmp/in"
 COLLECT_RW_IQ="$tmp/iq" COLLECT_RW_OM="$tmp/om" COLLECT_RUN_OM="$tmp/run" COLLECT_TMP_DIR="$tmp" \
     sh backend/collect_logs.sh --redact-stdin < "$tmp/in" > "$tmp/out"
@@ -56,4 +57,15 @@ grep -q 'RemBdAddr: a1b2c3xxxxf6 bd_addr=0x112233xxxx66 BD_ADDRESS = AABBCCxxxxF
 grep -q 'inet6 fe80::2a0f:ebff:fexx:xxxx/64 scope link' "$tmp/out"
 grep -q '  1: 000080FE00000000xxxxxxxxxxxxxxxx:1B58 000080FE00000000xxxxxxxxxxxxxxxx:C001 01' "$tmp/out"
 grep -q 'fw=CE_E.EUR.S5W_L.001.001.260128 ref=123e4567-e89b-12d3-a456-426614174000' "$tmp/out"
+grep -q 'usb_transport_identifier: <UDID-REDACTED> }) end' "$tmp/out"
+# the kernel names a USB stick with a colon
+r=$(echo '[  441.071351] usb 1-1: SerialNumber: ABC123XYZ' | sh backend/collect_logs.sh --redact-stdin)
+[ "$r" = '[  441.071351] usb 1-1: SerialNumber=<SERIAL-REDACTED>' ] || { echo "FAIL: USB serial number: $r"; exit 1; }
+# phone numbers of a call list
+r=$(printf '%s\n' '+CLCC: 1,1,4,0,0,"+48 555000111",145' '+CNUM: "Work","555000111",129' '+CCWA: "555000111",129' '+CLCC: 1,0,0,0,0' 'say "555"' | sh backend/collect_logs.sh --redact-stdin)
+[ "$r" = '+CLCC: 1,1,4,0,0,"<PHONE-REDACTED>",145
++CNUM: "Work","<PHONE-REDACTED>",129
++CCWA: "<PHONE-REDACTED>",129
++CLCC: 1,0,0,0,0
+say "555"' ] || { echo "FAIL: phone numbers: $r"; exit 1; }
 echo "redact: ok"

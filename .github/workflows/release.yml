@@ -32,9 +32,12 @@ jobs:
                 backend/ioniq-canlog.sh backend/ioniq-ota.sh backend/ioniq-popup.sh \
                 backend/ioniq-precond.sh backend/ioniq-rclimate.sh backend/ioniq-sli.sh backend/ioniq-autoheat.sh \
                 backend/ioniq-starkey.sh backend/ioniq-vehicle.sh \
-                backend/ioniq-autoproj.sh backend/ioniq-fastboot.sh backend/ioniq-evpanel.sh backend/ioniq-carinfo.sh \
+                backend/ioniq-autoproj.sh backend/ioniq-fastboot.sh backend/ioniq-evpanel.sh backend/ioniq-carinfo.sh backend/ioniq-drivedata.sh \
                 systemd/ioniqapp-boot.sh deploy/payload.sh
           bash -n install.sh uninstall.sh scripts/make-release.sh deploy/make_usb.sh deploy/install_ssh.sh
+          python3 scripts/check_qml.py
+          python3 scripts/check_i18n.py
+          sh tests/vehicle-matrix.sh
           sh tests/redact.sh
           sh tests/logs-export.sh
           sh tests/rclimate.sh
@@ -42,9 +45,12 @@ jobs:
           sh tests/fastboot.sh
           sh tests/boot-guard.sh
           sh tests/brand-lang.sh
+          sh tests/home-wait.sh
           sh tests/carinfo.sh
+          sh tests/drive-data.sh
           sh tests/drives.sh
           sh tests/evpanel.sh
+          sh tests/starkey.sh
           sh tests/qmlpatch-addons.sh
           make release
           ./build/ioniq-autoheat --selftest
@@ -66,6 +72,7 @@ jobs:
           test -f "$TI/ioniqapp/bin/ioniq-autoheat.sh"
           test -f "$TI/ioniqapp/bin/ioniq-carinfo"
           test -f "$TI/ioniqapp/bin/ioniq-carinfo.sh"
+          test -f "$TI/ioniqapp/bin/ioniq-drivedata.sh"
           test -f "$TI/ioniqapp/bin/collect_logs.sh"
           grep -q . "$TI/ioniqapp/bin/version.txt"
           test ! -d "$TI/ioniqapp/qml"
@@ -143,7 +150,7 @@ jobs:
 
           ### Which file should I download?
           - **`IONIQ-Tools-USB-Install.zip`** *(Recommended)* — Installs or live-updates **IONIQ Control** (Wireless CarPlay live toggle, SSH, Wi-Fi manager, Auto-Confirm boot disclaimer, OTA Blocker, Manual Battery Pre-conditioning, Status Bar & `★` shortcuts, Bluelink Remote Climate auto-heated seats, Custom Boot Logo, CAN Logger, USB Script Runner) + **Terminal** in **~5 seconds with zero reboot**.
-          - **`IONIQ-Tools-USB-Collect-Logs.zip`** — Collects a privacy-redacted **`ioniqApp-bugreport.txt`** in **~10 seconds (no reboot)** to attach to a [GitHub Issue](https://github.com/LocalPaperAI/ioniqApp/issues/new/choose).
+          - **`IONIQ-Tools-USB-Collect-Logs.zip`** — Collects a privacy-redacted **`ioniqApp-bugreport.txt`** in **about a minute (no reboot)** to attach to a [GitHub Issue](https://github.com/LocalPaperAI/ioniqApp/issues/new/choose).
           - **`IONIQ-Tools-USB-Uninstall.zip`** — Completely removes IONIQ Tools live in **~5 seconds (no reboot)** and restores 100% factory stock UI.
 
           ### 3-Step Live Install / Update (Zero-Rename Coexistence with `addioCable`)

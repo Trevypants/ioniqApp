@@ -24,6 +24,8 @@
 #include <strings.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -258,6 +260,27 @@ static void finish_client_socket(int cfd) {
         if (n <= 0) break;
     }
     close(cfd);
+}
+
+/* Home and the status bar ask these two for as long as they are on the screen, about 5 times a second together. They
+ * only read small files, so a new process for each is more work than the answer. Nothing here may wait: only a request
+ * that is there in full and has no body, everything else gets a process of its own. */
+static int is_quick_poll(int cfd) {
+    static const char *const quick[] = { "GET /api/starkey/poll HTTP/", "GET /api/carplay/opening HTTP/" };
+    char b[2048];
+    struct pollfd pfd = { .fd = cfd, .events = POLLIN };
+    if (poll(&pfd, 1, 5) != 1) return 0;
+    ssize_t n = recv(cfd, b, sizeof(b) - 1, MSG_PEEK | MSG_DONTWAIT);
+    if (n < 4) return 0;
+    b[n] = '\0';
+    if (memcmp(b + n - 4, "\r\n\r\n", 4) != 0) return 0;
+    for (ssize_t i = 0; i + 8 < n; i++) {
+        if (b[i] == '\n' && strncasecmp(b + i + 1, "Content-", 8) == 0) return 0;
+    }
+    for (size_t i = 0; i < sizeof(quick) / sizeof(quick[0]); i++) {
+        if (strncmp(b, quick[i], strlen(quick[i])) == 0) return 1;
+    }
+    return 0;
 }
 
 typedef enum {
@@ -613,6 +636,77 @@ static int read_http_request(int cfd, char *req, size_t req_cap,
     return 0;
 }
 
+/* The file of "ioniq-carinfo drive" (key=value lines) as {"ok":true,"age":seconds,"data":{...}}; age -1 = no file.
+ * Only plain numbers, and "cur" with three letters, go into the answer. */
+static void drive_data_json(char *out, size_t cap) {
+    const char *path = getenv("IONIQAPP_DRIVE_FILE");
+    char line[64], data[768] = "";
+    double age = -1, up = 0;
+    size_t len = 0;
+    FILE *f = fopen(path ? path : "/run/ioniqapp/drive-data", "r");
+    while (f && fgets(line, sizeof(line), f)) {
+        char *v = strchr(line, '='), *end;
+        if (!v || !strchr(v, '\n')) continue;
+        *v++ = '\0';
+        v[strcspn(v, "\n")] = '\0';
+        if (!line[0] || line[strspn(line, "abcdefghijklmnopqrstuvwxyz0123456789_")] || !v[0]) continue;
+        int text = strcmp(line, "cur") == 0;
+        if (text ? strlen(v) != 3 || strspn(v, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") != 3 : v[strspn(v, "-.0123456789")] != 0) continue;
+        double n = strtod(v, &end);
+        if (!text && *end) continue;
+        if (strcmp(line, "up") == 0) {
+            FILE *u = fopen("/proc/uptime", "r");
+            if (u && fscanf(u, "%lf", &up) == 1) age = up > n / 100 ? up - n / 100 : 0;
+            if (u) fclose(u);
+            continue;
+        }
+        int k = text ? snprintf(data + len, sizeof(data) - len, "%s\"%s\":\"%s\"", len ? "," : "", line, v)
+                     : snprintf(data + len, sizeof(data) - len, "%s\"%s\":%.2f", len ? "," : "", line, n);
+        if (k < 0 || (size_t)k >= sizeof(data) - len) {
+            data[len] = '\0';
+            break;
+        }
+        len += (size_t)k;
+    }
+    if (f) fclose(f);
+    snprintf(out, cap, "{\"ok\":true,\"age\":%.1f,\"data\":{%s}}", age, data);
+}
+
+/* How far the phone is, from iap2bt's milestones ("9.1 tunnel_start"): 0 = no phone, 1 = found, 2 = it gets the
+ * Wi-Fi details, 3 = the session is on. A start that has not moved for 45 s is given up. */
+static int link_stage(void)
+{
+    static const struct { const char *name; int stage; } marks[] = {
+        { "phone_bt_connected", 1 }, { "connect_after_bt", 1 }, { "connect_early", 1 }, { "redial", 1 },
+        { "spp_connected", 1 }, { "session_start", 1 }, { "wifi_config_sent", 2 }, { "carplay_start_sent", 2 },
+        { "aa_wpp_start", 2 }, { "tunnel_start", 3 }, { "aa_projection_active", 3 },
+        { "tunnel_end", 0 }, { "tunnel_session_closed", 0 }, { "aa_projection_ended", 0 }, { "waiting_for_phone", 0 },
+        { "shutdown", 0 },   /* iap2bt was stopped */
+    };
+    const char *path = getenv("IONIQAPP_STATE_FILE");
+    FILE *f = fopen(path ? path : "/run/iap2bt/state", "r");
+    if (!f) return 0;
+    char line[160], name[64];
+    double t, last = 0, at = 0;
+    int stage = 0;
+    while (fgets(line, sizeof(line), f)) {
+        if (sscanf(line, "%lf %63s", &t, name) != 2) continue;
+        last = t;
+        for (size_t i = 0; i < sizeof(marks) / sizeof(marks[0]); i++) {
+            if (strcmp(name, marks[i].name) != 0) continue;
+            if (stage == 3 && marks[i].stage != 0) break;	/* Bluetooth goes on beside the session */
+            stage = marks[i].stage;
+            at = t;
+            break;
+        }
+    }
+    struct stat st;
+    double idle = fstat(fileno(f), &st) == 0 ? difftime(time(NULL), st.st_mtime) : 0;
+    fclose(f);
+    if (idle < 0) idle = 0;
+    return stage < 3 && last - at + idle > 45 ? 0 : stage;
+}
+
 static int starkey_mode_file_armed(const char *path) {
     FILE *f = fopen(path, "r");
     if (!f) return 0;
@@ -626,6 +720,9 @@ static int starkey_mode_file_armed(const char *path) {
         char *s = buf;
         while (*s == ' ' || *s == '\t') s++;
         if (strcmp(s, "control") == 0 || strcmp(s, "carplay") == 0 ||
+            strcmp(s, "carplay_home") == 0 || strcmp(s, "carplay_maps") == 0 ||
+            strcmp(s, "carplay_music") == 0 || strcmp(s, "carplay_nowplaying") == 0 ||
+            strcmp(s, "carplay_next") == 0 || strcmp(s, "climate") == 0 ||
             strcmp(s, "precond") == 0 || strcmp(s, "sli") == 0 ||
             strcmp(s, "script") == 0) {
             armed = 1;
@@ -744,18 +841,92 @@ static void handle_client(int cfd) {
                 while (bl > 0 && (raw_b[bl - 1] == '\n' || raw_b[bl - 1] == '\r' || raw_b[bl - 1] == ' ')) {
                     raw_b[--bl] = '\0';
                 }
-                if (strcmp(raw_b, "kia") == 0) snprintf(brand, sizeof(brand), "kia");
+                if (strcmp(raw_b, "kia") == 0 || strcmp(raw_b, "kia_blue") == 0 || strcmp(raw_b, "genesis") == 0) {
+                    snprintf(brand, sizeof(brand), "%s", raw_b);
+                }
             }
             fclose(bf);
         }
+        char lang[8] = "en";
+        FILE *lf = fopen("/rw_data/ioniqapp/settings.conf", "r");
+        if (lf) {
+            char line[128];
+            while (fgets(line, sizeof(line), lf)) {
+                if (strncmp(line, "LANG=", 5) == 0) {
+                    char *val = line + 5;
+                    size_t vl = strlen(val);
+                    while (vl > 0 && (val[vl - 1] == '\n' || val[vl - 1] == '\r' || val[vl - 1] == ' ')) {
+                        val[--vl] = '\0';
+                    }
+                    if (vl == 2 && val[0] >= 'a' && val[0] <= 'z' && val[1] >= 'a' && val[1] <= 'z') {
+                        lang[0] = val[0];
+                        lang[1] = val[1];
+                        lang[2] = '\0';
+                    }
+                    break;
+                }
+            }
+            fclose(lf);
+        }
         /* Check mode files instead of starkey.pgid so Home never disables polling
-         * during boot if ioniqappd answers before the starkey watcher finishes starting. */
-        int armed = starkey_mode_file_armed("/rw_data/ioniqapp/starkey_mode") ||
-                    starkey_mode_file_armed("/rw_data/ioniqapp/wheelkey_mode");
-        char sbuf[192];
-        snprintf(sbuf, sizeof(sbuf), "{\"ok\":true,\"count\":%ld,\"ts\":%ld,\"armed\":%s,\"brand\":\"%s\"}",
-                 cnt, ts, armed ? "true" : "false", brand);
+         * during boot if ioniqappd answers before the starkey watcher finishes starting.
+         * Also treat cnt > 0 (e.g. CarPlay Ultra "Open IONIQ Tools" via open_control) as armed. */
+        int armed = (cnt > 0) ||
+                    starkey_mode_file_armed("/rw_data/ioniqapp/starkey_mode") ||
+                    starkey_mode_file_armed("/rw_data/ioniqapp/wheelkey_mode") ||
+                    starkey_mode_file_armed("/rw_data/ioniqapp/mapkey_mode") ||
+                    starkey_mode_file_armed("/rw_data/ioniqapp/navkey_mode") ||
+                    starkey_mode_file_armed("/rw_data/ioniqapp/mediakey_mode") ||
+                    starkey_mode_file_armed("/rw_data/ioniqapp/modekey_mode");
+        char sbuf[256];
+        snprintf(sbuf, sizeof(sbuf), "{\"ok\":true,\"count\":%ld,\"ts\":%ld,\"armed\":%s,\"toggle\":%s,\"brand\":\"%s\",\"lang\":\"%s\"}",
+                 cnt, ts, armed ? "true" : "false",
+                 access("/rw_data/ioniqapp/star_toggle", F_OK) == 0 ? "true" : "false", brand, lang);
         send_json(cfd, 200, "OK", sbuf);
+        return;
+    }
+
+    /* Zero-fork as well, Home asks often: is the car waiting for CarPlay's picture? addioCable's shim writes
+     * "<phase> <uptime in s>": 1 = opening, whatever started it, 2 = the phone does not answer, 3 = the session broke
+     * off while CarPlay was in front. */
+    if (strcmp(path, "/api/carplay/opening") == 0) {
+        if (!is_get) {
+            send_json(cfd, 405, "Method Not Allowed", "{\"ok\":false,\"error\":\"method_not_allowed\"}");
+            return;
+        }
+        int phase = 0;
+        double at = 0, up = 0;
+        const char *pf = getenv("IONIQAPP_OPENING_FILE");
+        const char *ip = getenv("IONIQAPP_IAP2_DIR");
+        int installed = (pf != NULL) ||
+                        (access(ip ? ip : "/rw_data/om/iap2", F_OK) == 0) ||
+                        (access("/run/iap2bt", F_OK) == 0);
+        FILE *of = fopen(pf ? pf : "/run/iap2bt/cpaac.opening", "r");
+        if (of) {
+            if (fscanf(of, "%d %lf", &phase, &at) != 2 || phase < 0 || phase > 3) phase = 0;
+            fclose(of);
+        }
+        if (phase) {	/* a file left behind counts for 12 s at most */
+            installed = 1;
+            FILE *uf = fopen("/proc/uptime", "r");
+            if (!uf || fscanf(uf, "%lf", &up) != 1 || up - at > 12 || at - up > 2) phase = 0;
+            if (uf) fclose(uf);
+        }
+        char obuf[96];
+        snprintf(obuf, sizeof(obuf), "{\"ok\":true,\"installed\":%s,\"opening\":%d,\"stage\":%d}",
+                 installed ? "true" : "false", phase, link_stage());
+        send_json(cfd, 200, "OK", obuf);
+        return;
+    }
+
+    if (strcmp(path, "/api/drive-data/live") == 0) {    /* zero-fork: the page asks every second */
+        if (!is_get) {
+            send_json(cfd, 405, "Method Not Allowed", "{\"ok\":false,\"error\":\"method_not_allowed\"}");
+            return;
+        }
+        char dbuf[1024];
+        drive_data_json(dbuf, sizeof(dbuf));
+        send_json(cfd, 200, "OK", dbuf);
         return;
     }
 
@@ -793,10 +964,26 @@ static void handle_client(int cfd) {
         action = "carplay_ultra";
     } else if (strcmp(path, "/api/carplay/ultra-style") == 0) {
         action = "carplay_ultra_style";
+    } else if (strcmp(path, "/api/carplay/radio") == 0) {
+        action = "carplay_radio";
     } else if (strcmp(path, "/api/carplay/dock") == 0) {
         action = "carplay_dock";
     } else if (strcmp(path, "/api/carplay/corners") == 0) {
         action = "carplay_corners";
+    } else if (strcmp(path, "/api/carplay/theme") == 0) {
+        action = "carplay_theme";
+    } else if (strcmp(path, "/api/carplay/hotspot") == 0) {
+        action = "carplay_hotspot";
+    } else if (strcmp(path, "/api/mute_pause") == 0) {
+        action = "mute_pause";
+    } else if (strcmp(path, "/api/carplay/multitouch") == 0) {
+        action = "multitouch";
+    } else if (strcmp(path, "/api/carplay/scale") == 0) {
+        action = "carplay_scale";
+    } else if (strcmp(path, "/api/carplay/aa-dpi") == 0) {
+        action = "aa_dpi";
+    } else if (strcmp(path, "/api/carplay/aa-dhu") == 0) {
+        action = "aa_dhu";
     } else if (strcmp(path, "/api/ssh/enable") == 0) {
         action = "ssh_enable";
     } else if (strcmp(path, "/api/ssh/disable") == 0) {
@@ -831,6 +1018,8 @@ static void handle_client(int cfd) {
         action = "autoproj_enable";
     } else if (strcmp(path, "/api/autoproj/disable") == 0) {
         action = "autoproj_disable";
+    } else if (strcmp(path, "/api/carplay/wait") == 0) {
+        action = "carplay_wait"; requires_post = 0;
     } else if (strcmp(path, "/api/carplay/front") == 0) {
         action = "carplay_front";
     } else if (strcmp(path, "/api/precond/start") == 0) {
@@ -839,18 +1028,62 @@ static void handle_client(int cfd) {
         action = "precond_stop";
     } else if (strcmp(path, "/api/precond/toggle") == 0) {
         action = "precond_toggle";
+    } else if (strcmp(path, "/api/precond/auto") == 0) {
+        action = "precond_auto";
+    } else if (strcmp(path, "/api/precond/min-soc") == 0) {
+        action = "precond_min_soc";
+    } else if (strcmp(path, "/api/precond/max-min") == 0) {
+        action = "precond_max_min";
+    } else if (strcmp(path, "/api/charge/start") == 0) {
+        action = "charge_start";
+    } else if (strcmp(path, "/api/charge/stop") == 0) {
+        action = "charge_stop";
+    } else if (strcmp(path, "/api/osd/mute-ims") == 0) {
+        action = "mute_ims_osd";
+    } else if (strcmp(path, "/api/home/ev6") == 0) {
+        action = "ev6_home";
     } else if (strcmp(path, "/api/ota/enable") == 0) {
         action = "ota_enable";
     } else if (strcmp(path, "/api/ota/disable") == 0) {
         action = "ota_disable";
     } else if (strcmp(path, "/api/starkey/mode") == 0) {
         action = "starkey_mode";
+    } else if (strcmp(path, "/api/starkey/toggle") == 0) {
+        action = "starkey_toggle";
     } else if (strcmp(path, "/api/starkey/wheel") == 0) {
         action = "wheelkey_mode";
+    } else if (strcmp(path, "/api/starkey/map") == 0) {
+        action = "mapkey_mode";
+    } else if (strcmp(path, "/api/starkey/nav") == 0) {
+        action = "navkey_mode";
+    } else if (strcmp(path, "/api/starkey/media") == 0) {
+        action = "mediakey_mode";
+    } else if (strcmp(path, "/api/starkey/modekey") == 0) {
+        action = "modekey_mode";
+    } else if (strcmp(path, "/api/swrc_swap") == 0) {
+        action = "swrc_swap";
+    } else if (strcmp(path, "/api/tunekey_mode") == 0) {
+        action = "tunekey_mode";
+    } else if (strcmp(path, "/api/dual_nav") == 0) {
+        action = "dual_nav";
+    } else if (strcmp(path, "/api/tbt_source") == 0) {
+        action = "tbt_source";
     } else if (strcmp(path, "/api/sli/mode") == 0) {
         action = "sli_mode";
     } else if (strcmp(path, "/api/sli/trigger") == 0) {
         action = "sli_trigger";
+    } else if (strcmp(path, "/api/faw/set") == 0) {
+        action = "faw_set";
+    } else if (strcmp(path, "/api/faw/trigger") == 0) {
+        action = "faw_trigger";
+    } else if (strcmp(path, "/api/lka") == 0 || strcmp(path, "/api/lka/set") == 0) {
+        action = "lka_set";
+    } else if (strcmp(path, "/api/lka/test") == 0 || strcmp(path, "/api/lka/trigger") == 0) {
+        action = "lka_trigger";
+    } else if (strcmp(path, "/api/hud/set") == 0 || strcmp(path, "/api/vehicle/hud-brightness") == 0) {
+        action = "hud_set";
+    } else if (strcmp(path, "/api/hud/trigger") == 0) {
+        action = "hud_trigger";
     } else if (strcmp(path, "/api/autoheat/set") == 0) {
         action = "autoheat_set";
     } else if (strcmp(path, "/api/autoheat/trigger") == 0) {
@@ -873,6 +1106,8 @@ static void handle_client(int cfd) {
         action = "evpanel_disable";
     } else if (strcmp(path, "/api/evpanel/slot") == 0) {
         action = "evpanel_slot";
+    } else if (strcmp(path, "/api/evpanel/hero") == 0) {
+        action = "evpanel_hero";
     } else if (strcmp(path, "/api/fuelpanel/slot") == 0) {
         action = "fuelpanel_slot";
     } else if (strcmp(path, "/api/service/remind") == 0) {
@@ -885,6 +1120,10 @@ static void handle_client(int cfd) {
         action = "drives_export";
     } else if (strcmp(path, "/api/drives/clear") == 0) {
         action = "drives_clear";
+    } else if (strcmp(path, "/api/drive-data/set") == 0) {
+        action = "drivedata_set";
+    } else if (strcmp(path, "/api/drive-data/price") == 0) {
+        action = "drivedata_price";
     } else if (strcmp(path, "/api/popup/test") == 0) {
         action = "popup_test";
     } else if (strcmp(path, "/api/canlog/start") == 0) {
@@ -893,6 +1132,10 @@ static void handle_client(int cfd) {
         action = "canlog_stop";
     } else if (strcmp(path, "/api/canlog/mark") == 0) {
         action = "canlog_mark";
+    } else if (strcmp(path, "/api/radiolog/start") == 0) {
+        action = "radiolog_start";
+    } else if (strcmp(path, "/api/radiolog/stop") == 0) {
+        action = "radiolog_stop";
     } else if (strcmp(path, "/api/logs/list") == 0) {
         action = "logs_list"; requires_post = 0;
     } else if (strcmp(path, "/api/logs/read") == 0) {
@@ -901,6 +1144,8 @@ static void handle_client(int cfd) {
         action = "logs_export";
     } else if (strcmp(path, "/api/logs/delete") == 0) {
         action = "logs_delete";
+    } else if (strcmp(path, "/api/logs/clear") == 0) {
+        action = "logs_clear";
     } else if (strcmp(path, "/api/usb/list") == 0) {
         action = "usb_list"; requires_post = 0;
     } else if (strcmp(path, "/api/usb/run") == 0) {
@@ -1031,7 +1276,137 @@ static void handle_client(int cfd) {
     free(resp);
 }
 
+/*
+ * Minimal loopback-only HTTP/1.0 GET client (`ioniqappd --http-get http://127.0.0.1:PORT/path`).
+ * Stock Gen5W_L firmware ships no wget, curl, or nc, and clean USB / ERIS installs do not bundle
+ * sinon-busybox; routing :7099 bridge calls through ioniqappd guarantees zero external dependencies.
+ * Writes the response body to stdout and exits 0 on 2xx, 44 on HTTP 404, 1 on any other error.
+ */
+static int run_http_get(const char *url) {
+    if (!url) return 1;
+    const char *p = url;
+    if (strncmp(p, "http://", 7) != 0) return 1;
+    p += 7;
+
+    if (strncmp(p, "127.0.0.1:", 10) == 0) {
+        p += 10;
+    } else if (strncmp(p, "localhost:", 10) == 0) {
+        p += 10;
+    } else {
+        return 1;
+    }
+
+    char *endp = NULL;
+    long port_l = strtol(p, &endp, 10);
+    if (endp == p || port_l < 1 || port_l > 65535) return 1;
+    int port = (int)port_l;
+
+    const char *path = "/";
+    if (*endp == '/') {
+        path = endp;
+    } else if (*endp != '\0') {
+        return 1;
+    }
+    size_t path_len = strlen(path);
+    if (path_len == 0 || path_len > 2048) return 1;
+    for (size_t i = 0; i < path_len; i++) {
+        unsigned char c = (unsigned char)path[i];
+        if (c <= 0x20 || c == 0x7f) return 1;
+    }
+
+    signal(SIGPIPE, SIG_IGN);
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return 1;
+
+    struct timeval tv;
+    tv.tv_sec = 3;
+    tv.tv_usec = 0;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)port);
+    addr.sin_addr.s_addr = htonl(0x7f000001u);
+
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        close(fd);
+        return 1;
+    }
+
+    char req[2304];
+    int req_len = snprintf(req, sizeof(req),
+                           "GET %s HTTP/1.0\r\nHost: 127.0.0.1:%d\r\nConnection: close\r\n\r\n",
+                           path, port);
+    if (req_len <= 0 || req_len >= (int)sizeof(req)) {
+        close(fd);
+        return 1;
+    }
+
+    size_t off = 0;
+    while (off < (size_t)req_len) {
+        ssize_t w = write(fd, req + off, (size_t)req_len - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return 1;
+        }
+        off += (size_t)w;
+    }
+
+    char buf[65536];
+    size_t total = 0;
+    while (total < sizeof(buf) - 1) {
+        ssize_t r = read(fd, buf + total, sizeof(buf) - 1 - total);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return 1;
+        }
+        if (r == 0) break;
+        total += (size_t)r;
+    }
+    close(fd);
+    buf[total] = '\0';
+
+    if (total < 12 || strncmp(buf, "HTTP/1.", 7) != 0) return 1;
+    const char *sp = strchr(buf, ' ');
+    if (!sp) return 1;
+    while (*sp == ' ') sp++;
+    int status = atoi(sp);
+
+    const char *body = NULL;
+    size_t body_len = 0;
+    const char *sep = strstr(buf, "\r\n\r\n");
+    if (sep) {
+        body = sep + 4;
+    } else {
+        sep = strstr(buf, "\n\n");
+        if (sep) body = sep + 2;
+    }
+    if (body && body <= buf + total) {
+        body_len = (size_t)((buf + total) - body);
+        size_t boff = 0;
+        while (boff < body_len) {
+            ssize_t w = write(STDOUT_FILENO, body + boff, body_len - boff);
+            if (w < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            boff += (size_t)w;
+        }
+    }
+
+    if (status >= 200 && status < 300) return 0;
+    if (status == 404) return 44;
+    return 1;
+}
+
 int main(int argc, char **argv) {
+    if (argc >= 3 && strcmp(argv[1], "--http-get") == 0) {
+        return run_http_get(argv[2]);
+    }
     int port = DEFAULT_PORT;
     const char *env_port = getenv("IONIQAPP_PORT");
     if (env_port && *env_port) port = atoi(env_port);
@@ -1126,6 +1501,13 @@ int main(int argc, char **argv) {
 
         while (waitpid(-1, NULL, WNOHANG) > 0) {
             if (active_workers > 0) active_workers--;
+        }
+
+        if (is_quick_poll(cfd)) {
+            handle_client(cfd);
+            shutdown(cfd, SHUT_WR);    /* the request is read to its end, so close() sends no reset */
+            close(cfd);
+            continue;
         }
 
         if (active_workers >= MAX_WORKERS) {

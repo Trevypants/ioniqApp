@@ -53,11 +53,12 @@ def load_txt(path):
 # UI: the English texts are the keys
 qml = "".join(p.read_text("utf-8") for p in sorted((ROOT / "ui").glob("*.qml")))
 qml = re.sub(r"^\s*//.*$", "", qml, flags=re.M)  # examples in comments are not texts
-ui = {json.loads(s) for s in re.findall(r'\bt(?:r)?\(\s*("(?:[^"\\]|\\.)*")', qml)}
-ui |= {json.loads(s) for s in re.findall(r'\blabel: ("(?:[^"\\]|\\.)*"), +sub:', qml)}
+explicit_tr = {json.loads(s) for s in re.findall(r'\bt(?:r)?\(\s*("(?:[^"\\]|\\.)*")', qml)}
+boot_labels = {json.loads(s) for s in re.findall(r'\blabel: ("(?:[^"\\]|\\.)*"), +sub:', qml)}
+ui = explicit_tr | boot_labels
 ui_files = {p.stem[5:]: load_js(p) for p in sorted((ROOT / "ui").glob("lang_*.js"))}
-# Boot logo names are optional in catalogs (brand names stay as they are)
-optional = {json.loads(s) for s in re.findall(r'\blabel: ("(?:[^"\\]|\\.)*"), +sub:', qml)}
+# Boot logo brand names are optional unless explicitly passed to tr()/t()
+optional = boot_labels - explicit_tr
 for code, catalog in ui_files.items():
     reference = {k: k for k in ui if k not in optional or k in catalog}
     compare(f"ui/lang_{code}.js", reference, catalog, lambda t: sorted(re.findall(r"%[1-9]", t)))
@@ -88,6 +89,23 @@ for sh_path in sorted((ROOT / "backend").glob("*.sh")):
 listed = set(re.findall(r'\{ code: "(\w+)"', (ROOT / "ui/I18n.js").read_text("utf-8")))
 if not listed == set(sh_files) == set(ui_files) | {"en"}:
     errors.append(f"languages differ: I18n.js {sorted(listed)}, ui {sorted(ui_files)}, backend {sorted(sh_files)}")
+
+# HomeControl.js controlTemplates must match "%1 Control" in every non-English UI catalog
+hc_text = (ROOT / "ui/HomeControl.js").read_text("utf-8")
+hc_m = re.search(r"var controlTemplates = \{([^}]*)\}", hc_text, re.S)
+if not hc_m:
+    errors.append("ui/HomeControl.js: missing controlTemplates")
+else:
+    hc_map = dict(re.findall(r'(\w+):\s*"((?:[^"\\]|\\.)*)"', hc_m.group(1)))
+    for code, catalog in ui_files.items():
+        want = catalog.get("%1 Control")
+        got = hc_map.get(code)
+        if got is None:
+            errors.append(f"ui/HomeControl.js: missing controlTemplates.{code}")
+        elif want is not None and got != want:
+            errors.append(f"ui/HomeControl.js: controlTemplates.{code} ({got!r}) != ui/lang_{code}.js ({want!r})")
+    for extra in sorted(set(hc_map) - set(ui_files)):
+        errors.append(f"ui/HomeControl.js: unexpected controlTemplates.{extra}")
 
 if errors:
     print("\n".join(sorted(set(errors))), file=sys.stderr)

@@ -1,5 +1,6 @@
 import QtQuick 2.3
 import HMIEVENTS 1.0
+import "I18n.js" as I18n
 import "Vehicle.js" as Vehicle
 import "Theme.js" as Theme
 
@@ -17,16 +18,21 @@ Rectangle {
 
     property bool isDay: (typeof AppHomeModel !== "undefined" && AppHomeModel.dayLightSuffix === "#GUI_DAY")
 
+    property string appLang: "en"
+    function t(text) {
+        return I18n.translate(appLang, text, Array.prototype.slice.call(arguments, 1));
+    }
+
     property bool smallScreen: Vehicle.isSmallScreen(Qt.application.arguments)
     function fs(px) { return Vehicle.fontSize(px, smallScreen); }
 
     // initialBrand is seeded by HomeScreen Loader onLoaded (and refreshed from disk in readBrandOnce())
     property string initialBrand: "hyundai"
     property string activeBrand: initialBrand
-    property bool isKia: activeBrand === "kia"
+    property bool isKia: activeBrand === "kia" || activeBrand === "kia_blue"
 
     // Centralized palette (edit ui/Theme.js to change colors globally)
-    property var th: Theme.palette(isKia, isDay)
+    property var th: Theme.palette(activeBrand, isDay)
     property string cBg:            th.bg
     property string cTitleBg:       th.titleBg
     property string cDivider:       th.divider
@@ -61,9 +67,11 @@ Rectangle {
     property bool daemonOnline: false
     property bool shellAlive: false
     property int lastSeq: 0
-    property string screenHtml: "<span style=\"color:" + th.termConnecting + ";\">Connecting to terminal daemon (127.0.0.1:8788)...</span>"
+    property string screenHtml: ""
     property int termCols: 120
     property int termRows: 20
+    property int scrollOff: 0
+    property int scrollMax: 0
 
     property bool kbOpen: true
     property bool shifted: false
@@ -205,6 +213,8 @@ Rectangle {
         if (isDestroyed) return;
         playBeep();
         inputQueue = "";
+        scrollOff = 0;
+        scrollMax = 0;
         var xhr = new XMLHttpRequest();
         xhr.open("POST", termApi + "/api/term/reset");
         xhr.onreadystatechange = function() {
@@ -215,6 +225,37 @@ Rectangle {
             }
         };
         xhr.send("");
+    }
+
+    function postScroll(body) {
+        if (isDestroyed) return;
+        var xhr = new XMLHttpRequest();
+        xhr.open("POST", termApi + "/api/term/scroll");
+        xhr.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
+        xhr.onreadystatechange = function() {
+            if (isDestroyed) return;
+            if (xhr.readyState === XMLHttpRequest.DONE && xhr.status === 200) {
+                try {
+                    var d = JSON.parse(xhr.responseText);
+                    if (d && d.ok) {
+                        if (typeof d.scroll_off === "number") scrollOff = d.scroll_off;
+                        if (typeof d.scroll_max === "number") scrollMax = d.scroll_max;
+                    }
+                } catch (e) {}
+                pollScreen(true);
+            }
+        };
+        xhr.send(body);
+    }
+
+    function scrollBy(delta) {
+        if (!delta || isDestroyed) return;
+        postScroll("delta=" + delta);
+    }
+
+    function scrollBottom() {
+        if (isDestroyed) return;
+        postScroll("reset=1");
     }
 
     function pollScreen(force) {
@@ -244,6 +285,8 @@ Rectangle {
                         var d = JSON.parse(xhr.responseText);
                         if (d && d.ok) {
                             shellAlive = !!d.alive;
+                            if (typeof d.scroll_off === "number") scrollOff = d.scroll_off;
+                            if (typeof d.scroll_max === "number") scrollMax = d.scroll_max;
                             if (d.changed && typeof d.html === "string") {
                                 var nseq = d.seq || 0;
                                 if (force || nseq >= lastSeq) {
@@ -286,17 +329,41 @@ Rectangle {
         onTriggered: pollScreen(false)
     }
 
+    function readLangOnce() {
+        var xhr = new XMLHttpRequest();
+        xhr.onreadystatechange = function() {
+            if (xhr.readyState !== XMLHttpRequest.DONE) return;
+            var txt = "" + xhr.responseText;
+            var m = /(^|\n)LANG=([a-z]+)/.exec(txt);
+            if (m && I18n.isSupported(m[2])) {
+                appLang = m[2];
+                return;
+            }
+            var dm = /(^|\n)DETECTED_LANG=([a-z]+)/.exec(txt);
+            if (dm && I18n.isSupported(dm[2])) appLang = dm[2];
+        };
+        try { xhr.open("GET", "file:///rw_data/ioniqapp/settings.conf", true); xhr.send(null); } catch (e) {}
+    }
+
     function readBrandOnce() {
         var xhr = new XMLHttpRequest();
         xhr.onreadystatechange = function() {
             if (xhr.readyState !== XMLHttpRequest.DONE) return;
             var b = ("" + xhr.responseText).replace(/\s+/g, "").toLowerCase();
-            if (b === "kia" || b === "hyundai") initialBrand = b;
+            if (b === "kia" || b === "kia_blue" || b === "genesis" || b === "hyundai") initialBrand = b;
         };
         try { xhr.open("GET", "file:///rw_data/ioniqapp/brand", true); xhr.send(null); } catch (e) {}
     }
 
+    onVisibleChanged: {
+        if (visible) {
+            readLangOnce();
+            readBrandOnce();
+        }
+    }
+
     Component.onCompleted: {
+        readLangOnce();
         readBrandOnce();
         resizePty();
         pollScreen(true);
@@ -338,10 +405,13 @@ Rectangle {
                 border.width: 1
                 Text {
                     anchors.centerIn: parent
-                    text: "<  Home"
+                    text: "<  " + t("Home")
                     color: homeMa.pressed ? cAccent : cText
                     font.family: "HKMC_FONT_R"
                     font.pixelSize: 32
+                    width: parent.width - 16; height: parent.height
+                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18
                 }
                 MouseArea {
                     id: homeMa; anchors.fill: parent
@@ -356,10 +426,13 @@ Rectangle {
                 border.width: 1
                 Text {
                     anchors.centerIn: parent
-                    text: "Reset"
+                    text: t("Reset")
                     color: rstMa.pressed ? cAccent : cText
                     font.family: "HKMC_FONT_R"
                     font.pixelSize: 30
+                    width: parent.width - 16; height: parent.height
+                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18
                 }
                 MouseArea {
                     id: rstMa; anchors.fill: parent
@@ -373,7 +446,7 @@ Rectangle {
             anchors.centerIn: parent
             spacing: 14
             Text {
-                text: "Terminal"
+                text: t("Terminal")
                 color: cText
                 font.family: "HKMC_FONT_B"
                 font.pixelSize: 42
@@ -386,11 +459,86 @@ Rectangle {
             }
         }
 
-        // Right OEM Action Button: Keyboard toggle
+        // Right OEM Action Buttons: Scrollback + Keyboard toggle
         Row {
             anchors.right: parent.right; anchors.rightMargin: 16
             anchors.verticalCenter: parent.verticalCenter
             spacing: 10
+
+            Rectangle {
+                visible: scrollOff > 0
+                width: 184; height: 68; radius: 14
+                color: botMa.pressed ? cAccentPressed : cAccent
+                Text {
+                    anchors.centerIn: parent
+                    text: t("Bottom") + " (-" + scrollOff + ")"
+                    color: "#FFFFFF"
+                    font.family: "HKMC_FONT_B"
+                    font.pixelSize: 24
+                    width: parent.width - 16; height: parent.height
+                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18
+                }
+                MouseArea {
+                    id: botMa; anchors.fill: parent
+                    onClicked: {
+                        playBeep();
+                        scrollBottom();
+                    }
+                }
+            }
+
+            Rectangle {
+                width: 104; height: 68; radius: 14
+                opacity: scrollOff < scrollMax ? 1.0 : 0.45
+                color: pgUpMa.pressed ? cBtnPressed : cBtnBg
+                border.color: pgUpMa.pressed ? cAccent : cBtnBorder
+                border.width: 1
+                Text {
+                    anchors.centerIn: parent
+                    text: t("PgUp")
+                    color: pgUpMa.pressed ? cAccent : cText
+                    font.family: "HKMC_FONT_R"
+                    font.pixelSize: 26
+                    width: parent.width - 12; height: parent.height
+                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18
+                }
+                MouseArea {
+                    id: pgUpMa; anchors.fill: parent
+                    onClicked: {
+                        if (scrollOff >= scrollMax) return;
+                        playBeep();
+                        scrollBy(kbOpen ? 6 : 14);
+                    }
+                }
+            }
+
+            Rectangle {
+                width: 104; height: 68; radius: 14
+                opacity: scrollOff > 0 ? 1.0 : 0.45
+                color: pgDnMa.pressed ? cBtnPressed : cBtnBg
+                border.color: pgDnMa.pressed ? cAccent : cBtnBorder
+                border.width: 1
+                Text {
+                    anchors.centerIn: parent
+                    text: t("PgDn")
+                    color: pgDnMa.pressed ? cAccent : cText
+                    font.family: "HKMC_FONT_R"
+                    font.pixelSize: 26
+                    width: parent.width - 12; height: parent.height
+                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18
+                }
+                MouseArea {
+                    id: pgDnMa; anchors.fill: parent
+                    onClicked: {
+                        if (scrollOff <= 0) return;
+                        playBeep();
+                        scrollBy(-(kbOpen ? 6 : 14));
+                    }
+                }
+            }
 
             Rectangle {
                 width: 210; height: 68; radius: 14
@@ -399,10 +547,13 @@ Rectangle {
                 border.width: kbOpen ? 2 : 1
                 Text {
                     anchors.centerIn: parent
-                    text: kbOpen ? "Hide Keys" : "Keyboard"
+                    text: kbOpen ? t("Hide Keys") : t("Keyboard")
                     color: kbOpen ? cAccent : cText
                     font.family: "HKMC_FONT_R"
                     font.pixelSize: 28
+                    width: parent.width - 16; height: parent.height
+                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18
                 }
                 MouseArea {
                     id: kbTogMa; anchors.fill: parent
@@ -444,7 +595,7 @@ Rectangle {
             anchors.topMargin: 8
             anchors.bottomMargin: 8
             textFormat: Text.RichText
-            text: screenHtml
+            text: screenHtml.length > 0 ? screenHtml : ("<span style=\"color:" + th.termConnecting + ";\">" + t("Connecting to terminal daemon (127.0.0.1:8788)...") + "</span>")
             color: cTermFg
             font.family: monoFont.status === FontLoader.Ready ? monoFont.name : "monospace"
             font.pixelSize: 18
@@ -454,8 +605,35 @@ Rectangle {
 
         MouseArea {
             anchors.fill: parent
-            onClicked: {
-                if (!kbOpen) {
+            property real dragStartY: 0
+            property real dragLastY: 0
+            property real dragAccum: 0
+            property bool dragMoved: false
+            onPressed: {
+                dragStartY = mouse.y;
+                dragLastY = mouse.y;
+                dragAccum = 0;
+                dragMoved = false;
+            }
+            onPositionChanged: {
+                var step = mouse.y - dragLastY;
+                dragLastY = mouse.y;
+                if (Math.abs(mouse.y - dragStartY) >= 12) dragMoved = true;
+                if (dragMoved) {
+                    dragAccum += step;
+                    var rows = 0;
+                    if (dragAccum >= 22) {
+                        rows = Math.floor(dragAccum / 22);
+                        dragAccum -= rows * 22;
+                    } else if (dragAccum <= -22) {
+                        rows = Math.ceil(dragAccum / 22);
+                        dragAccum -= rows * 22;
+                    }
+                    if (rows !== 0) scrollBy(rows);
+                }
+            }
+            onReleased: {
+                if (!dragMoved && !kbOpen) {
                     playBeep();
                     kbOpen = true;
                     resizePty();
@@ -502,7 +680,7 @@ Rectangle {
                 border.width: 1
                 Text {
                     anchors.centerIn: parent
-                    text: modelData.lbl
+                    text: modelData.lbl === "Enter" ? t("Enter") : modelData.lbl
                     color: modelData.accent ? "#FFFFFF" : cText
                     font.family: modelData.accent ? "HKMC_FONT_B" : "HKMC_FONT_R"
                     font.pixelSize: fs(22)
@@ -639,7 +817,7 @@ Rectangle {
                     border.width: 1
                     Text {
                         anchors.centerIn: parent
-                        text: "Space"
+                        text: t("Space")
                         color: cTextSub
                         font.family: "HKMC_FONT_R"; font.pixelSize: fs(22); width: parent.width - 16; height: parent.height; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 19
                     }
@@ -656,7 +834,7 @@ Rectangle {
                     border.width: 1
                     Text {
                         anchors.centerIn: parent
-                        text: "Backspace"
+                        text: t("Backspace")
                         color: cText
                         font.family: "HKMC_FONT_R"; font.pixelSize: fs(22); width: parent.width - 16; height: parent.height; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 19
                     }
@@ -671,7 +849,7 @@ Rectangle {
                     color: entMa.pressed ? cAccentPressed : cAccent
                     Text {
                         anchors.centerIn: parent
-                        text: "Enter"
+                        text: t("Enter")
                         color: "#FFFFFF"
                         font.family: "HKMC_FONT_B"; font.pixelSize: fs(24); width: parent.width - 16; height: parent.height; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 21
                     }

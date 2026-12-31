@@ -31,22 +31,70 @@ Rectangle {
         return I18n.translate(appLang, text, Array.prototype.slice.call(arguments, 1));
     }
 
-    // Automatic & manually overridable vehicle brand/theme (Hyundai Day/Night vs Kia Neon Dark).
-    // Precedence: manual brandMode override -> cached detectedBrand -> initialBrand (seeded by Home).
+    // Automatic & manually overridable vehicle brand/theme (Hyundai Day/Night, Kia Eco Blue, Kia Neon Dark, Genesis Copper).
+    // Precedence: manual brandMode override -> cached detectedBrand -> -gui:2 Genesis -> initialBrand (seeded by Home).
+    property string launchGui: Vehicle.launchArg(Qt.application.arguments, "gui")
     property string initialBrand: "hyundai"
     property string brandMode: "auto"
     property string detectedBrand: ""
-    property string activeBrand: (brandMode === "kia" || brandMode === "hyundai")
+    property string activeBrand: (brandMode === "kia" || brandMode === "kia_blue" || brandMode === "hyundai" || brandMode === "genesis")
                                  ? brandMode
-                                 : (detectedBrand.length ? detectedBrand : initialBrand)
-    property bool isKia: activeBrand === "kia"
-    property string brandAppName: isKia ? "Kia Control"
-                                   : Vehicle.launchArg(Qt.application.arguments, "gui") === "1" ? "Hyundai Control" : "IONIQ Control"
-    property string brandName: isKia ? "Kia" : "Hyundai"
-    property string brandConnect: isKia ? "Kia Connect" : "Bluelink"
+                                 : (detectedBrand.length ? detectedBrand : (launchGui === "2" ? "genesis" : initialBrand))
+    property bool isKia: activeBrand === "kia" || activeBrand === "kia_blue"
+    property bool isKiaBlue: activeBrand === "kia_blue"
+    property bool isGenesis: activeBrand === "genesis"
+    property string brandPrefix: isKia ? "Kia"
+                                 : isGenesis ? "Genesis"
+                                 : launchGui === "1" ? "Hyundai" : "IONIQ"
+    property string brandAppName: (appLang, tr("%1 Control", brandPrefix))
+    property string brandName: isKia ? "Kia" : (isGenesis ? "Genesis" : "Hyundai")
+    property string brandConnect: isKia ? "Kia Connect" : (isGenesis ? "Genesis Connected Services" : "Bluelink")
+
+    function hexToRgba(hex, alpha) {
+        if (!hex || hex.length < 7) return Qt.rgba(0, 0.71, 0.94, alpha);
+        var s = (hex.charAt(0) === "#") ? hex.slice(1) : hex;
+        if (s.length === 8) s = s.slice(2);
+        var r = parseInt(s.slice(0, 2), 16) / 255.0;
+        var g = parseInt(s.slice(2, 4), 16) / 255.0;
+        var b = parseInt(s.slice(4, 6), 16) / 255.0;
+        return Qt.rgba(r, g, b, alpha);
+    }
+
+    function hexToCssRgba(hex, alpha) {
+        if (!hex || hex.length < 7) return "rgba(0, 180, 240, " + alpha + ")";
+        var s = (hex.charAt(0) === "#") ? hex.slice(1) : hex;
+        if (s.length === 8) s = s.slice(2);
+        var r = parseInt(s.slice(0, 2), 16);
+        var g = parseInt(s.slice(2, 4), 16);
+        var b = parseInt(s.slice(4, 6), 16);
+        return "rgba(" + r + ", " + g + ", " + b + ", " + alpha + ")";
+    }
+
+    // Reusable crisp white checkmark Canvas for 40x40 Hyundai USM rounded-square checkboxes
+    Component {
+        id: usmCheckCanvasComp
+        Canvas {
+            anchors.fill: parent
+            antialiasing: true
+            onPaint: {
+                var ctx = getContext("2d");
+                ctx.clearRect(0, 0, width, height);
+                ctx.strokeStyle = "#FFFFFF";
+                ctx.lineWidth = 3.2;
+                ctx.lineCap = "round";
+                ctx.lineJoin = "round";
+                ctx.beginPath();
+                ctx.moveTo(width * 0.24, height * 0.52);
+                ctx.lineTo(width * 0.43, height * 0.71);
+                ctx.lineTo(width * 0.77, height * 0.30);
+                ctx.stroke();
+            }
+            Component.onCompleted: requestPaint()
+        }
+    }
 
     // Centralized Hyundai/Kia color tokens (edit ui/Theme.js to retheme all QML surfaces).
-    property var th: Theme.palette(isKia, isDay)
+    property var th: Theme.palette(activeBrand, isDay)
     property string cBg:            th.bg
     property string cTitleBg:       th.titleBg
     property string cRailBg:        th.railBg
@@ -82,8 +130,10 @@ Rectangle {
     onCurrentTabChanged: {
         helpTopic = "";
         drivesOpen = false;
+        ddOpen = false;
         if (ahThreshDirty) flushAhThresholds(null);
         if (rcDurDirty) flushRcDuration(null);
+        if (hudStepDirty) flushHudStep(null);
     }
     onClimateSubTabChanged: {
         helpTopic = "";
@@ -99,6 +149,7 @@ Rectangle {
     // Live state populated from GET /api/status
     property bool cpInstalled: false
     property bool cpAutostart: false
+    property bool cpStartStopped: false     // on, but addioCable gave up after failed starts
     property bool cpShimLoaded: true
     property bool cpIap2bt: false
     property bool cpApActive: false
@@ -109,16 +160,24 @@ Rectangle {
     property bool cpHudshimEnabled: true
     property string cpApSsid: "IONIQ6-CarPlay"
     property bool cpRebootPending: false
+    property bool cpWaitingAdapter: false
     property string cpEvSoc: ""
     property string cpWirelessMode: "both"
+    property string cpModeArmed: ""     // a mode that leaves one kind of phone out waits for a second tap
     property string cpEvPack: "auto"
     property string cpEvPlug: "auto"
     property string cpUltraMode: "off"
     property string cpUltraStyle: "classic"
     property bool cpUltraReady: true
+    property string cpRadioMode: "off"
+    property bool cpRadioReady: false
     property bool cpSplitScreen: false
     property string cpDockMode: "auto"
     property string cpCornersMode: "rounded"
+    property string cpThemeMode: "vehicle"
+    property string cpHotspotMode: ""       // empty: an older backend, nothing is offered
+    property string cpScale: ""             // the same; also empty with an addioCable that cannot do it
+    property string cpScaleUltra: ""
     property bool sshRunning: false
     property int sshPort: 2222
     property bool sshBinPresent: true
@@ -134,6 +193,9 @@ Rectangle {
 
     // Tier 1 + Tier 2 vehicle, OTA, star key, remote climate, statusbar, CAN & logs state
     property bool precondRunning: false
+    property bool precondAuto: false
+    property int precondMinSoc: 20
+    property int precondMaxMin: 30
     property int precondElapsed: 0
     property int precondMax: 1800
     property bool otaEnabled: false
@@ -141,11 +203,39 @@ Rectangle {
     property string otaClientState: "unknown"
     property string otaLastCheck: "none"
     property string starKeyMode: "off"
+    property bool starKeyToggle: false
     property string wheelKeyMode: "off"
+    property string mapKeyMode: "off"
+    property string navKeyMode: "off"
+    property string mediaKeyMode: "off"
+    property string modeKeyMode: "off"
     property bool starKeyWatcher: false
+    property bool swrcSwap: false
+    property string tunekeyMode: "off"
+    property bool hudshimActive: false
+    property bool dualNavEnabled: false
+    property bool mutePause: false
+    property bool multitouch: false
+    property bool tbtOnboard: false
+    property int aaDpi: 0
+    property bool aaDhu: false
     property string sliMode: "off"
     property bool sliWatcher: false
     property string sliLastEvent: "none"
+    property bool fawEnabled: false
+    property string fawLastEvent: "none"
+    property string lkaMode: "off"
+    property string lkaLastEvent: "none"
+    property string hudMode: "off"
+    property int hudOffset: 0
+    property int hudDay: 16
+    property int hudNight: 6
+    property bool hudStepDirty: false
+    property bool hudStepSaving: false
+    property bool hudStepKnown: false
+    property bool hudStepFailed: false
+    property int hudStepEditGen: 0
+    property string hudLastEvent: "none"
     property bool ahEnabled: false
     property bool ahWatcher: false
     property string ahDrv: "off"
@@ -174,10 +264,15 @@ Rectangle {
     property int ahVentT1: 22
     property int ahVentT2: 26
     property int ahVentT3: 30
+    property int ahOffMin: 0
+    property bool muteImsOsd: false
+    property bool ev6HomeGraphic: false
     property string ahThreshZone: "all"
     property bool ahThreshUserPicked: false
     property bool ahThreshDirty: false
     property bool ahThreshSaving: false
+    property bool ahThreshKnown: false      // the car's values were read: before, the page only has defaults
+    property bool ahThreshFailed: false     // the last try to save them did not work
     property int ahThreshEditGen: 0
     property bool ahSeatsUniform: (ahDrvT1 === ahPasT1 && ahDrvT1 === ahRlT1 && ahDrvT1 === ahRrT1 &&
                                    ahDrvT2 === ahPasT2 &&
@@ -201,6 +296,9 @@ Rectangle {
     property var rcDurationSteps: [15, 30, 45, 60, 75, 90, 120, 150, 180, 210, 240, 270, 300, 360, 420, 480, 540, 600, 660, 720, 900, 1080, 1260, 1440]
     property bool rcDurDirty: false
     property bool rcDurSaving: false
+    property bool rcDurKnown: false
+    property bool rcDurFailed: false
+    property bool closeTried: false         // Home was tapped, and nothing was changed since
     property int rcDurEditGen: 0
     property string rcExtend: "0"
     property bool rcLogEnabled: false
@@ -210,6 +308,7 @@ Rectangle {
     property bool evPanelEnabled: true
     property bool evPanelBound: false
     property string evPanelSlot: "electricity"
+    property int evPanelHero: 0
     // The same for cars that are not electric, and km to the next service (null = not known yet)
     property string fuelPanelSlot: "off"
     property bool fuelPanelBound: false
@@ -220,14 +319,31 @@ Rectangle {
     property bool drivesShown: drivesOpen && !evFeatures
     property var driveRows: []          // from /api/drives/list, newest first
     property string drivesState: ""     // "loading" | "error" | ""
+    // Drive data (beta). ddKnown stays false with an older backend, which hides the row
+    property bool ddKnown: false
+    property bool ddOn: false
+    property bool ddFuel: false         // a petrol car, the only kind with a known fuel signal
+    property bool ddOpen: false
+    property var ddLive: ({})           // the values; one that is not known is missing
+    property bool ddFresh: false        // the car sends right now
+    property int ddCount: 0             // answers with fresh values since the page was opened
+    property bool ddAsked: false
+    property var ddDigits: [0, 0, 0, 0, 0]      // price of a litre: 006.49
+    property string ddCur: ""
+    property bool ddPriceEdited: false
+    property var ddCurs: ["EUR", "PLN", "GBP", "CZK", "SEK", "NOK", "DKK", "CHF", "HUF", "RON", "TRY", "USD"]
     property bool canLogRunning: false
     property string canLogFile: ""
     property int canLogLines: 0
     property real canLogSize: 0
+    property bool radioLogRunning: false
+    property string radioLogFile: ""
+    property real radioLogSize: 0
     property string bootLogoPreset: "stock"
     property bool bootLogoMounted: false
     property real bootLogoCachedBytes: 0
     property string bootLogoUsbMp4: ""
+    property string bootLogoTarget: ""
     property var bootLogoPresets: [
         { id: "stock",      label: "Stock — Hyundai E New",  sub: "hyundaiENew.mp4" },
         { id: "hyundaiN",   label: "Hyundai N",              sub: "hyundaiN.mp4" },
@@ -285,6 +401,7 @@ Rectangle {
     property string sysHostname: "Gen5W"
     property string sysFwVersion: ""
     property string sysAppVersion: ""
+    property string sysAddioVersion: ""
     // Electric-only rows show when true; the backend adds the owner's choice from Settings -> Vehicle Type
     property bool evFeatures: Vehicle.isElectric(Qt.application.arguments)
     property bool smallScreen: Vehicle.isSmallScreen(Qt.application.arguments)
@@ -303,7 +420,11 @@ Rectangle {
     property string kbFlow: ""
     property string pendingSsid: ""
     property bool rebootModalVisible: false
+    property var confirmAsk: null      // the action that waits for a yes, see confirmFor
+    property var rebootUndo: []   // settings that wait for a restart, newest last: { name, label, path, body }, body "" = no way back
+    property bool rebootNeeded: cpRebootPending || rebootUndo.length > 0
     property bool drivesModalVisible: false
+    property bool logsModalVisible: false
     property bool ultraModalVisible: false
 
     ListModel { id: scanModel }
@@ -365,8 +486,11 @@ Rectangle {
     }
 
     property bool isDestroyed: false
+    readonly property var page: ({ gone: false })      // for answers that come when nothing else here can be read any more
     property bool statusInFlight: false
     property int statusGen: 0
+    property bool statusAgain: false    // something changed while a status was on its way: ask once more
+    property var statusDone: null
     property var statusXhr: null
     property var actionXhr: null
     property var scanXhr: null
@@ -378,6 +502,7 @@ Rectangle {
         if (isDestroyed) return;
         var xhr = new XMLHttpRequest();
         var settled = false;
+        var pg = page;
         var finish = function(err, data, xhrObj) {
             if (settled) return;
             settled = true;
@@ -410,7 +535,7 @@ Rectangle {
             xhr.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
         }
         xhr.onreadystatechange = function() {
-            if (isDestroyed || settled) return;
+            if (pg.gone || settled) return;
             if (xhr.readyState === XMLHttpRequest.DONE) {
                 if (xhr.status >= 200 && xhr.status < 300) {
                     try {
@@ -456,6 +581,12 @@ Rectangle {
     }
 
     Timer {
+        id: cpModeArmTimer
+        interval: 6000
+        onTriggered: cpModeArmed = ""
+    }
+
+    Timer {
         id: statusWatchdog
         interval: 12000
         repeat: false
@@ -470,6 +601,13 @@ Rectangle {
             if (fn) fn("timeout", null, null);
             if (req) { try { req.abort(); } catch (e) {} }
         }
+    }
+
+    // ioniqappd may only be starting: every 600 ms there is a new question. This is the limit for all of them.
+    Timer {
+        interval: 12000
+        running: initialLoadPending
+        onTriggered: initialLoadPending = false
     }
 
     Timer {
@@ -511,19 +649,44 @@ Rectangle {
         }
     }
 
+    // After a change, or when the driver asks. The answer to an earlier question may still be on its way and show the
+    // state before the change: it does not count, and the next question follows it.
+    function refreshStatus(done) {
+        if (done) statusDone = done;
+        if (statusInFlight) {
+            statusGen += 1;
+            statusAgain = true;
+        } else {
+            fetchStatus(false);
+        }
+    }
+
+    function refreshByDriver(msg) {
+        refreshStatus(function(err) { showToast(err || msg, !!err); });
+    }
+
     function fetchStatus(fastOpen) {
         if (isDestroyed || statusInFlight) return;
         statusInFlight = true;
+        statusAgain = false;
         statusGen += 1;
         var myGen = statusGen;
         var statusPath = fastOpen ? "/api/status?fast=1" : "/api/status";
         apiRequest("GET", statusPath, null, function(err, d, xhrObj) {
+            if (statusAgain && !busy) {
+                fetchStatus(false);
+                return;
+            }
             if (myGen !== statusGen || busy) return;
-            initialLoadPending = false;
-            if (err || !d || !d.ok) {
+            var failed = (err || !d || !d.ok) ? (err || tr("Operation failed")) : "";
+            var done = statusDone;
+            statusDone = null;
+            if (done) done(failed);
+            if (failed) {
                 backendOnline = false;
                 return;
             }
+            initialLoadPending = false;
             backendOnline = true;
             if (fastOpen && xhrObj) {
                 var ageHdr = xhrObj.getResponseHeader("X-Cache-Age-Ms");
@@ -543,10 +706,10 @@ Rectangle {
                 if (d.settings.detected_lang && I18n.isSupported(d.settings.detected_lang)) {
                     detectedLang = d.settings.detected_lang;
                 }
-                if (d.settings.brand_mode === "auto" || d.settings.brand_mode === "hyundai" || d.settings.brand_mode === "kia") {
+                if (d.settings.brand_mode === "auto" || d.settings.brand_mode === "hyundai" || d.settings.brand_mode === "kia" || d.settings.brand_mode === "kia_blue" || d.settings.brand_mode === "genesis") {
                     brandMode = d.settings.brand_mode;
                 }
-                if (d.settings.detected_brand === "hyundai" || d.settings.detected_brand === "kia") {
+                if (d.settings.detected_brand === "hyundai" || d.settings.detected_brand === "kia" || d.settings.detected_brand === "kia_blue" || d.settings.detected_brand === "genesis") {
                     detectedBrand = d.settings.detected_brand;
                 }
             }
@@ -570,6 +733,13 @@ Rectangle {
             }
             if (d.precond) {
                 precondRunning = !!d.precond.running;
+                precondAuto = !!d.precond.auto;
+                if (typeof d.precond.min_soc === "number" && d.precond.min_soc >= 10 && d.precond.min_soc <= 50) {
+                    precondMinSoc = d.precond.min_soc;
+                }
+                if (typeof d.precond.max_min === "number" && (d.precond.max_min === 30 || d.precond.max_min === 45 || d.precond.max_min === 60)) {
+                    precondMaxMin = d.precond.max_min;
+                }
                 precondElapsed = d.precond.elapsed_s || 0;
                 precondMax = d.precond.max_s || 1800;
             }
@@ -579,15 +749,49 @@ Rectangle {
                 otaClientState = d.ota.client_state || "unknown";
                 otaLastCheck = d.ota.last_check || "none";
             }
+            if (typeof d.hudshim_active === "boolean") hudshimActive = d.hudshim_active;
+            if (typeof d.swrc_swap === "boolean") swrcSwap = d.swrc_swap;
+            if (typeof d.tunekey_mode === "string") tunekeyMode = d.tunekey_mode;
+            if (typeof d.dual_nav === "boolean") dualNavEnabled = d.dual_nav;
+            if (typeof d.mute_pause === "boolean") mutePause = d.mute_pause;
+            if (typeof d.multitouch === "boolean") multitouch = d.multitouch;
+            if (typeof d.mute_ims_osd === "boolean") muteImsOsd = d.mute_ims_osd;
+            if (typeof d.ev6_home === "boolean") ev6HomeGraphic = d.ev6_home;
+            if (typeof d.tbt_onboard === "boolean") tbtOnboard = d.tbt_onboard;
+            if (typeof d.aa_dpi === "number") aaDpi = d.aa_dpi;
+            if (typeof d.aa_dhu === "boolean") aaDhu = d.aa_dhu;
             if (d.starkey) {
                 starKeyMode = d.starkey.mode || "off";
                 wheelKeyMode = d.starkey.wheel_mode || "off";
+                mapKeyMode = d.starkey.map_mode || "off";
+                navKeyMode = d.starkey.nav_mode || "off";
+                mediaKeyMode = d.starkey.media_mode || "off";
+                modeKeyMode = d.starkey.mode_mode || "off";
                 starKeyWatcher = !!d.starkey.watcher;
+                starKeyToggle = !!d.starkey.toggle;
             }
             if (d.sli) {
                 sliMode = d.sli.mode || "off";
                 sliWatcher = !!d.sli.watcher;
                 sliLastEvent = d.sli.last_event || "none";
+            }
+            if (d.faw) {
+                fawEnabled = !!d.faw.enabled;
+                fawLastEvent = d.faw.last_event || "none";
+            }
+            if (d.lka) {
+                lkaMode = d.lka.mode || "off";
+                lkaLastEvent = d.lka.last_event || "none";
+            }
+            if (d.hud) {
+                hudMode = d.hud.mode || "off";
+                if (typeof d.hud.offset === "number" || typeof d.hud.day === "number") hudStepKnown = true;
+                if (!hudStepDirty && !hudStepSaving) {
+                    if (typeof d.hud.offset === "number") hudOffset = d.hud.offset;
+                    if (typeof d.hud.day === "number") hudDay = d.hud.day;
+                    if (typeof d.hud.night === "number") hudNight = d.hud.night;
+                }
+                hudLastEvent = d.hud.last_event || "none";
             }
             if (d.autoheat) {
                 ahEnabled = !!d.autoheat.enabled;
@@ -598,6 +802,7 @@ Rectangle {
                 ahRl = d.autoheat.rl || "off";
                 ahRr = d.autoheat.rr || "off";
                 ahDriverOnly = d.autoheat.driver_only || "off";
+                if (typeof d.autoheat.drv_t1 === "number" || typeof d.autoheat.t_lvl1 === "number") ahThreshKnown = true;
                 if (!ahThreshDirty && !ahThreshSaving) {
                     ahVentIgn = d.autoheat.vent_ign || "off";
                     if (typeof d.autoheat.t_lvl1 === "number") ahTLvl1 = d.autoheat.t_lvl1;
@@ -623,6 +828,7 @@ Rectangle {
                         ahThreshZone = "drv";
                     }
                 }
+                if (typeof d.autoheat.off_min === "number") ahOffMin = d.autoheat.off_min;
                 ahLastEvent = d.autoheat.last_event || "none";
             }
             if (d.rclimate) {
@@ -630,6 +836,7 @@ Rectangle {
                 rcSeatsVent = d.rclimate.seats_vent || "off";
                 rcVentOnly = d.rclimate.vent_only || "off";
                 rcRecirc = d.rclimate.recirc || "stock";
+                if (typeof d.rclimate.min_min === "number") rcDurKnown = true;
                 if (!rcDurDirty && !rcDurSaving) {
                     if (typeof d.rclimate.min_min === "number" && d.rclimate.min_min >= 5) rcMinMin = d.rclimate.min_min;
                     if (typeof d.rclimate.max_min === "number" && d.rclimate.max_min >= 5) rcMaxMin = d.rclimate.max_min;
@@ -646,6 +853,7 @@ Rectangle {
                 evPanelEnabled = (d.evpanel.enabled !== false);
                 evPanelBound = !!d.evpanel.bound;
                 evPanelSlot = d.evpanel.slot || "electricity";
+                evPanelHero = (typeof d.evpanel.hero === "number" && d.evpanel.hero >= 0 && d.evpanel.hero <= 2) ? d.evpanel.hero : 0;
             }
             if (d.fuelpanel) {
                 fuelPanelSlot = d.fuelpanel.slot || "off";
@@ -654,21 +862,34 @@ Rectangle {
                 drivesRecord = d.fuelpanel.drives === "on";
                 serviceLeft = (typeof d.fuelpanel.svc === "number") ? d.fuelpanel.svc : null;
             }
+            if (d.drivedata) {
+                ddKnown = true;
+                ddOn = !!d.drivedata.on;
+                ddFuel = !!d.drivedata.fuel;
+                if (!ddPriceEdited) setDdPrice(d.drivedata.price || "");
+            }
             if (d.canlog) {
                 canLogRunning = !!d.canlog.running;
                 canLogFile = d.canlog.file || "";
                 canLogLines = d.canlog.lines || 0;
                 canLogSize = d.canlog.size_bytes || 0;
             }
+            if (d.radiolog) {
+                radioLogRunning = !!d.radiolog.running;
+                radioLogFile = d.radiolog.file || "";
+                radioLogSize = d.radiolog.size_bytes || 0;
+            }
             if (d.bootlogo) {
                 bootLogoPreset = d.bootlogo.preset || "stock";
                 bootLogoMounted = !!d.bootlogo.mounted;
                 bootLogoCachedBytes = d.bootlogo.cached_bytes || 0;
                 bootLogoUsbMp4 = d.bootlogo.usb_mp4 || "";
+                bootLogoTarget = d.bootlogo.target || "";
             }
             if (d.carplay) {
                 cpInstalled = !!d.carplay.installed;
-                cpAutostart = !!d.carplay.autostart;
+                cpAutostart = !!d.carplay.autostart && !d.carplay.start_stopped;
+                cpStartStopped = !!d.carplay.start_stopped;
                 cpShimLoaded = (d.carplay.shim_loaded !== false);
                 cpIap2bt = !!d.carplay.iap2bt_running;
                 cpApActive = !!d.carplay.ap_active;
@@ -679,6 +900,7 @@ Rectangle {
                 cpHudshimEnabled = (d.carplay.hudshim_enabled !== false);
                 cpApSsid = d.carplay.ap_ssid || "IONIQ6-CarPlay";
                 cpRebootPending = !!d.carplay.reboot_pending;
+                cpWaitingAdapter = !!d.carplay.waiting_adapter;
                 cpEvSoc = d.carplay.ev_soc || "";
                 cpWirelessMode = d.carplay.wireless_mode || "both";
                 cpEvPack = d.carplay.ev_pack || "auto";
@@ -686,9 +908,15 @@ Rectangle {
                 cpUltraMode = d.carplay.ultra_mode || "off";
                 cpUltraStyle = d.carplay.ultra_style || "classic";
                 cpUltraReady = (d.carplay.ultra_ready !== false);
+                cpRadioMode = d.carplay.radio_mode || "off";
+                cpRadioReady = (d.carplay.radio_ready === true);
                 cpSplitScreen = !!d.carplay.split_screen;
                 cpDockMode = d.carplay.dock_mode || "auto";
                 cpCornersMode = d.carplay.corners_mode || "rounded";
+                cpThemeMode = d.carplay.theme_mode || "vehicle";
+                cpHotspotMode = d.carplay.hotspot_mode || "";
+                cpScale = d.carplay.scale || "";
+                cpScaleUltra = d.carplay.scale_ultra || "";
             }
             if (d.ssh) {
                 sshRunning = !!d.ssh.running;
@@ -724,6 +952,7 @@ Rectangle {
                 sysHostname = d.system.hostname || "Gen5W";
                 sysFwVersion = d.system.fw_version || "";
                 sysAppVersion = d.system.app_version || "";
+                sysAddioVersion = d.system.addio_version || "";
                 sysCarType = d.system.car_type || "";
                 sysLcdType = d.system.lcd_type || "";
             }
@@ -757,7 +986,48 @@ Rectangle {
         xhr.send("extra=" + encodeURIComponent(labelText || "marker"));
     }
 
+    // One wrong tap must not cut the connection, delete something or change what is only noticed much later. These
+    // ask first; a switch that a second tap simply sets back does not.
+    function confirmFor(path) {
+        if (path === "/api/carplay/live-off")
+            return { title: tr("Stop wireless CarPlay?"), text: tr("CarPlay and Android Auto disconnect, and the car's hotspot is switched off."), yes: tr("Stop") };
+        if (path === "/api/wifi/connect" && (cpApActive || wifiMode === "ap"))
+            return { title: tr("Stop wireless CarPlay?"), text: tr("To join another network, the car's hotspot is switched off. CarPlay and Android Auto disconnect."), yes: tr("Connect") };
+        if (path === "/api/carplay/autostart-off")
+            return { title: tr("Turn off CarPlay auto-start?"), text: tr("The next time you start the car, your phone will not connect by itself."), yes: tr("Turn off") };
+        if (path === "/api/wifi/disconnect")
+            return { title: tr("Disconnect Wi-Fi?"), text: tr("The head unit leaves the current Wi-Fi network."), yes: tr("Disconnect") };
+        if (path === "/api/charge/stop")
+            return { title: tr("Stop charging now?"), text: tr("Sends a stop-charging command over CAN. On DC fast chargers, you may need to re-authenticate at the charger to resume."), yes: tr("Stop charge") };
+        if (path === "/api/wifi/forget")
+            return { title: tr("Forget this network?"), text: tr("Its saved password is deleted."), yes: tr("Forget") };
+        if (path === "/api/ota/disable")
+            return { title: tr("Allow OTA updates?"), text: tr("A firmware update can remove root access from the head unit."), yes: tr("Allow") };
+        if (path === "/api/logs/delete")
+            return { title: tr("Delete this log?"), text: tr("It is removed from the head unit."), yes: tr("Delete") };
+        if (path === "/api/usb/run")
+            return { title: tr("Run this script as root?"), text: tr("It can change anything in the head unit. Run only scripts that you trust."), yes: tr("Run as root") };
+        return null;
+    }
+
     function runAction(label, path, body, afterCb, customSuccessMsg) {
+        if (busy || isDestroyed) return;
+        var ask = confirmFor(path);
+        if (ask) {
+            ask.run = function() { startAction(label, path, body, afterCb, customSuccessMsg); };
+            confirmAsk = ask;
+            return;
+        }
+        startAction(label, path, body, afterCb, customSuccessMsg);
+    }
+
+    function answerConfirm(yes) {
+        var ask = confirmAsk;
+        confirmAsk = null;
+        if (yes && ask) ask.run();
+    }
+
+    function startAction(label, path, body, afterCb, customSuccessMsg) {
         if (busy || isDestroyed) return;
         busy = true;
         busyLabel = label;
@@ -775,9 +1045,39 @@ Rectangle {
             } else {
                 showToast(customSuccessMsg || d.message || tr("Done"), false);
             }
-            fetchStatus();
+            refreshStatus();
             if (afterCb) afterCb(err, d);
         }, "action", tmo);
+    }
+
+    function rebootUndoWithout(path) {
+        return rebootUndo.filter(function(u) { return u.path !== path; });
+    }
+
+    // A setting that may only work after a restart: then ask for it at once. undoBody brings back what is set now.
+    function runRebootAction(name, label, path, body, undoBody) {
+        runAction(label, path, body, function(err, d) {
+            if (err || !d || !d.ok) return;
+            var rest = rebootUndoWithout(path);
+            if (d.reboot !== true) {
+                rebootUndo = rest;
+                return;
+            }
+            // changed twice before the restart: the way back is still to what runs now
+            var first = rebootUndo.filter(function(u) { return u.path === path; })[0];
+            rest.push(first || { name: name, label: label, path: path, body: undoBody === body ? "" : undoBody });
+            rebootUndo = rest;
+            rebootModalVisible = true;
+        });
+    }
+
+    function undoRebootChange() {
+        var u = rebootUndo[rebootUndo.length - 1];
+        rebootModalVisible = false;
+        if (!u || u.body === "") return;
+        runAction(u.label, u.path, u.body, function(err, d) {
+            if (!err && d && d.ok) rebootUndo = rebootUndoWithout(u.path);
+        });
     }
 
     function fetchAvatars(doneMsg) {
@@ -860,7 +1160,7 @@ Rectangle {
     }
 
     function setBrandMode(mode) {
-        if (busy || (mode !== "auto" && mode !== "hyundai" && mode !== "kia")) return;
+        if (busy || (mode !== "auto" && mode !== "hyundai" && mode !== "kia" && mode !== "kia_blue" && mode !== "genesis")) return;
         brandMode = mode;
         runAction(
             tr("Updating brand theme..."),
@@ -868,10 +1168,10 @@ Rectangle {
             "extra=" + encodeURIComponent(mode),
             function(err, d) {
                 if (!err && d && d.ok) {
-                    if (d.brand_mode === "auto" || d.brand_mode === "hyundai" || d.brand_mode === "kia") {
+                    if (d.brand_mode === "auto" || d.brand_mode === "hyundai" || d.brand_mode === "kia" || d.brand_mode === "kia_blue" || d.brand_mode === "genesis") {
                         brandMode = d.brand_mode;
                     }
-                    if (d.detected_brand === "hyundai" || d.detected_brand === "kia") {
+                    if (d.detected_brand === "hyundai" || d.detected_brand === "kia" || d.detected_brand === "kia_blue" || d.detected_brand === "genesis") {
                         detectedBrand = d.detected_brand;
                     }
                 }
@@ -884,9 +1184,20 @@ Rectangle {
         xhr.onreadystatechange = function() {
             if (xhr.readyState !== XMLHttpRequest.DONE) return;
             var b = ("" + xhr.responseText).replace(/\s+/g, "").toLowerCase();
-            if (b === "kia" || b === "hyundai") initialBrand = b;
+            if (b === "kia" || b === "kia_blue" || b === "genesis" || b === "hyundai") initialBrand = b;
         };
         try { xhr.open("GET", "file:///rw_data/ioniqapp/brand", true); xhr.send(null); } catch (e) {}
+    }
+
+    // The language of the last time, before the first answer of the backend
+    function readLangFallback() {
+        var xhr = new XMLHttpRequest();
+        xhr.onreadystatechange = function() {
+            if (xhr.readyState !== XMLHttpRequest.DONE) return;
+            var m = /(^|\n)LANG=([a-z]+)/.exec("" + xhr.responseText);
+            if (m && initialLoadPending && I18n.isSupported(m[2])) appLang = m[2];
+        };
+        try { xhr.open("GET", "file:///rw_data/ioniqapp/settings.conf", true); xhr.send(null); } catch (e) {}
     }
 
     function scanWifi() {
@@ -958,8 +1269,10 @@ Rectangle {
             body,
             function(err, d) {
                 fetchSavedWifi();
-                if (d && d.ok) {
-                    showToast(tr("Connected to %1", ssid) + (d.ipv4 ? (" (" + d.ipv4 + ")") : ""), false);
+                if (d && d.ok && !d.ipv4) {
+                    showToast(d.message || tr("Operation failed"), true);
+                } else if (d && d.ok) {
+                    showToast(tr("Connected to %1", ssid) + " (" + d.ipv4 + ")", false);
                 } else if (d && useSaved && (d.error === "assoc_failed" || d.error === "missing_psk")) {
                     openPasswordKeyboard(ssid);
                 }
@@ -1026,6 +1339,31 @@ Rectangle {
         kbVisible = true;
     }
 
+    function isPresetEvPack(p) {
+        return p === "auto" || p === "off" || p === "38.3" || p === "42.0" ||
+               p === "49.0" || p === "53.0" || p === "58.0" || p === "64.0" ||
+               p === "72.6" || p === "77.4" || p === "84.0";
+    }
+
+    function openCustomEvPackKeyboard() {
+        kbFlow = "ev_pack";
+        touchKb.title = tr("Custom Battery Capacity (kWh)");
+        touchKb.subtitle = tr("Enter usable battery capacity between 20 and 200 kWh (e.g. 64.0)");
+        touchKb.passwordMode = false;
+        touchKb.showPassword = true;
+        touchKb.allowEmpty = false;
+        touchKb.minLength = 2;
+        touchKb.maxLength = 6;
+        touchKb.allowHex64 = false;
+        touchKb.confirmLabel = tr("Save");
+        touchKb.placeholderText = "64.0";
+        touchKb.text = (!isPresetEvPack(cpEvPack) && cpEvPack.length > 0) ? cpEvPack : "";
+        touchKb.shifted = false;
+        touchKb.capsLock = false;
+        touchKb.symbolMode = true;
+        kbVisible = true;
+    }
+
     function fetchLogsList(autoSelectFirst) {
         apiRequest("GET", "/api/logs/list", null, function(err, d) {
             if (err || !d || !d.ok) return;
@@ -1056,6 +1394,85 @@ Rectangle {
             }
         });
     }
+
+    // "6.49:PLN"
+    function setDdPrice(text) {
+        var m = /^(\d{1,3})\.(\d\d):([A-Z]{3})$/.exec(text), n = m ? ("00" + m[1]).slice(-3) + m[2] : "00000", l = [];
+        for (var i = 0; i < 5; i++) l.push(parseInt(n.charAt(i), 10));
+        ddDigits = l;
+        ddCur = m ? m[3] : appLang === "pl" ? "PLN" : appLang === "sv" ? "SEK" : appLang === "tr" ? "TRY" : "EUR";
+    }
+
+    function ddTapDigit(i) {
+        var l = ddDigits.slice(0);
+        l[i] = (l[i] + 1) % 10;
+        ddDigits = l;
+        ddPriceEdited = true;
+    }
+
+    function ddTapCur() {
+        ddCur = ddCurs[(ddCurs.indexOf(ddCur) + 1) % ddCurs.length];
+        ddPriceEdited = true;
+    }
+
+    // Not saved: the digits stay as they are, and so does the button
+    function ddSavePrice() {
+        var v = parseInt(ddDigits.slice(0, 3).join(""), 10) + "." + ddDigits.slice(3).join("") + ":" + ddCur;
+        runAction(tr("Saving..."), "/api/drive-data/price", "extra=" + v, function(err, d) {
+            if (!err && d && d.ok) ddPriceEdited = false;
+        });
+    }
+
+    function openDriveData() {
+        helpTopic = "";
+        ddLive = ({});
+        ddFresh = false;
+        ddCount = 0;
+        ddPriceEdited = false;
+        ddOpen = true;
+        refreshStatus();
+    }
+
+    function fetchDriveData() {
+        if (ddAsked) return;
+        ddAsked = true;
+        apiRequest("GET", "/api/drive-data/live", null, function(err, d) {
+            ddAsked = false;
+            var ok = !err && d && d.ok && d.data;
+            ddFresh = !!ok && ddOn && d.age >= 0 && d.age <= 5;
+            ddLive = ok && ddOn ? d.data : ({});
+            if (ddFresh) ddCount += 1;
+        }, "", 5000);
+    }
+
+    // What a tile shows: the value, "--" while it can still come, or that this car does not send it
+    function ddValue(key, dec) {
+        var v = ddLive[key];
+        return typeof v === "number" ? v.toFixed(dec) : "--";
+    }
+    function ddG(key) {
+        var v = ddLive[key];
+        return typeof v === "number" ? Math.abs(v / 9.81).toFixed(2) : "--";
+    }
+    property bool ddNoMotion: ddCount >= 15 && ddLive.brakes === undefined
+    property bool ddNoFuel: !ddFuel || (ddCount >= 15 && ddLive.trip_l === undefined)
+    property var ddTiles: [
+        { k: "0–100 km/h", v: ddValue("t100", 1), u: "s", no: ddNoMotion },
+        { k: "80–120 km/h", v: ddValue("t80120", 1), u: "s", no: ddNoMotion },
+        { k: tr("Acceleration, peak"), v: ddG("axmax"), u: "g", no: ddNoMotion, n: ddLive.accels },
+        { k: tr("Braking, peak"), v: ddG("axmin"), u: "g", no: ddNoMotion, n: ddLive.brakes },
+        { k: tr("Cornering, peak"), v: ddG("aymax"), u: "g", no: ddNoMotion },
+        { k: tr("Fuel now"), v: ddValue(ddLive.l100 !== undefined ? "l100" : "lh", 1), u: ddLive.l100 !== undefined ? "L/100 km" : "L/h", no: ddNoFuel },
+        { k: tr("Fuel, this drive"), v: ddValue("trip_l", 2), u: "L", no: ddNoFuel },
+        { k: tr("Fuel cost, this drive"), v: ddValue("trip_cost", 2), u: ddLive.cur || "", no: ddNoFuel }
+    ]
+
+    Timer {
+        interval: 1000; repeat: true; triggeredOnStart: true
+        running: ddOpen && ddOn && backendOnline && appRoot.visible && !(typeof AppHomeModel !== "undefined" && AppHomeModel.isAtOtherApp)
+        onTriggered: fetchDriveData()
+    }
+    onDdOnChanged: if (!ddOn) { ddLive = ({}); ddFresh = false; ddCount = 0; }
 
     function openDrives() {
         helpTopic = "";
@@ -1100,6 +1517,7 @@ Rectangle {
         selectedLogName = name || key;
         logLoading = true;
         apiRequest("GET", "/api/logs/read?extra=" + encodeURIComponent(key), null, function(err, d) {
+            if (key !== selectedLogKey) return;     // another file was tapped meanwhile
             logLoading = false;
             if (err || !d || !d.ok) {
                 selectedLogContent = tr("Unable to read log file.");
@@ -1121,9 +1539,13 @@ Rectangle {
         });
     }
 
-    function fetchUsbFiles() {
+    function fetchUsbFiles(tell) {
         apiRequest("GET", "/api/usb/list", null, function(err, d) {
-            if (err || !d || !d.ok) return;
+            if (err || !d || !d.ok) {
+                if (tell) showToast(err || tr("Operation failed"), true);
+                return;
+            }
+            if (tell) showToast(tr("USB drives rescanned."), false);
             usbFilesModel.clear();
             var keepFound = false;
             if (d.files && d.files.length) {
@@ -1190,19 +1612,13 @@ Rectangle {
     }
 
     function applyVentIgnMode(nextMode) {
-        var sendIt = function() {
-            appRoot.ahVentIgn = nextMode;
-            runAction(
-                tr("Updating auto-heat settings..."),
-                "/api/autoheat/set",
-                "extra=vent_ign=" + nextMode
-            );
-        };
-        if (appRoot.ahThreshDirty) {
-            appRoot.flushAhThresholds(sendIt);
-        } else {
-            sendIt();
-        }
+        flushAhThresholds(function() {
+            var old = ahVentIgn;
+            ahVentIgn = nextMode;
+            runAction(tr("Updating auto-heat settings..."), "/api/autoheat/set", "extra=vent_ign=" + nextMode, function(err, d) {
+                if (err || !d || !d.ok) ahVentIgn = old;
+            });
+        });
     }
 
     function formatRcMin(m) {
@@ -1233,7 +1649,19 @@ Rectangle {
         return steps[len - 1];
     }
 
+    // All values are saved together. Without the car's own ones the defaults of the page would replace them.
+    function mayEdit(p) {
+        if (!appRoot[p + "Known"]) {
+            showToast(tr("Service offline"), true);
+            refreshStatus();
+            return false;
+        }
+        closeTried = false;
+        return true;
+    }
+
     function adjustRcDuration(which, dir) {
+        if (!mayEdit("rcDur")) return;
         if (which === "min") {
             var nm = stepRcDuration(rcMinMin, dir);
             rcMinMin = nm;
@@ -1245,65 +1673,109 @@ Rectangle {
         }
         rcDurEditGen += 1;
         rcDurDirty = true;
+        rcDurFailed = false;
         rcDurSaveTimer.restart();
     }
 
-    function flushRcDuration(afterCb) {
-        rcDurSaveTimer.stop();
-        if (!rcDurDirty || isDestroyed) {
+    function rcDurValues() { return "min_min=" + rcMinMin + ",max_min=" + rcMaxMin; }
+
+    function adjustHudStep(which, delta) {
+        if (!mayEdit("hudStep")) return;
+        if (which === "offset") {
+            var no = hudOffset + delta;
+            if (no < -5 || no > 5) return;
+            hudOffset = no;
+        } else if (which === "day") {
+            var nd = hudDay + delta;
+            if (nd < 1 || nd > 20) return;
+            hudDay = nd;
+        } else if (which === "night") {
+            var nn = hudNight + delta;
+            if (nn < 1 || nn > 20) return;
+            hudNight = nn;
+        } else {
+            return;
+        }
+        hudStepEditGen += 1;
+        hudStepDirty = true;
+        hudStepFailed = false;
+        hudStepSaveTimer.restart();
+    }
+
+    function hudStepValues() { return "offset:" + hudOffset + ",day:" + hudDay + ",night:" + hudNight; }
+
+    // The page goes away, for example because CarPlay opens: what was changed a moment ago is still saved
+    function saveAndForget(path, values) {
+        var xhr = new XMLHttpRequest();
+        xhr.open("POST", apiBase + path);
+        xhr.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
+        xhr.send("extra=" + encodeURIComponent(values));
+    }
+
+    // Values that the driver changes in small steps and that are saved a moment later: "ahThresh", the temperatures of
+    // auto-heat, "rcDur", the times of remote climate, and "hudStep", HUD brightness offset / day / night levels.
+    // One save at a time for each. What was not saved stays on the screen and is not replaced by a status; the next
+    // change, tab, preset or zone tries again.
+    readonly property var edited: ({
+        ahThresh: { path: "/api/autoheat/set", values: ahThreshValues, timer: ahSaveTimer, sent: -1, then: null, quiet: false },
+        rcDur:    { path: "/api/rclimate/set", values: rcDurValues, timer: rcDurSaveTimer, sent: -1, then: null, quiet: false },
+        hudStep:  { path: "/api/hud/set",      values: hudStepValues, timer: hudStepSaveTimer, sent: -1, then: null, quiet: true }
+    })
+
+    // afterCb: what needs the values, only done once they are saved. Until then the page waits, as for any action.
+    function flushEdited(p, afterCb) {
+        if (isDestroyed || (afterCb && busy)) return;
+        edited[p].timer.stop();
+        if (!appRoot[p + "Dirty"]) {
             if (afterCb) afterCb();
             return;
         }
-        var sentGen = rcDurEditGen;
-        var extra = "min_min=" + rcMinMin + ",max_min=" + rcMaxMin;
-        rcDurSaving = true;
-        var xhr = new XMLHttpRequest();
-        var done = false;
-        xhr.open("POST", apiBase + "/api/rclimate/set");
-        xhr.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
-        xhr.onreadystatechange = function() {
-            if (done || xhr.readyState !== XMLHttpRequest.DONE) return;
-            done = true;
-            unwatchRequest(xhr);
-            rcDurSaving = false;
-            if (isDestroyed) return;
-            if (xhr.status >= 200 && xhr.status < 300) {
-                var ok = false;
-                var msg = "";
-                try {
-                    var d = JSON.parse(xhr.responseText);
-                    ok = !!(d && d.ok);
-                    msg = (d && d.message) ? d.message : "";
-                } catch (e) {}
-                if (ok) {
-                    if (rcDurEditGen === sentGen) {
-                        rcDurDirty = false;
-                        showToast(msg || tr("Done"), false);
-                        fetchStatus(false);
-                    } else {
-                        rcDurSaveTimer.restart();
-                    }
-                } else {
-                    rcDurDirty = false;
-                    showToast(msg || tr("Operation failed"), true);
-                    fetchStatus(false);
-                }
-            } else {
-                rcDurDirty = false;
-                showToast(tr("Backend unreachable (HTTP %1)", xhr.status), true);
+        if (afterCb) {
+            edited[p].then = afterCb;
+            busy = true;
+            busyLabel = "";
+        }
+        if (!appRoot[p + "Saving"]) sendEdited(p);     // else its answer goes on from here
+    }
+
+    function sendEdited(p) {
+        var e = edited[p];
+        e.sent = appRoot[p + "EditGen"];
+        appRoot[p + "Saving"] = true;
+        apiRequest("POST", e.path, "extra=" + encodeURIComponent(e.values()), function(err, d) {
+            var ok = !err && !!d && d.ok === true;
+            var newer = appRoot[p + "EditGen"] !== e.sent;
+            var then = e.then;
+            appRoot[p + "Saving"] = false;
+            if (ok && newer && then) { sendEdited(p); return; }
+            if (newer) e.timer.restart();
+            appRoot[p + "Failed"] = !ok && !newer;
+            if (ok && newer) return;
+            if (ok) appRoot[p + "Dirty"] = false;
+            e.then = null;
+            if (then) busy = false;
+            if (!ok || !e.quiet) {
+                showToast(err || (d && d.message) || (ok ? tr("Done") : tr("Operation failed")), !ok);
             }
-            if (afterCb) afterCb();
-        };
-        watchRequest(xhr, 35000, function() {
-            if (done) return;
-            done = true;
-            rcDurSaving = false;
-            if (isDestroyed) return;
-            rcDurDirty = false;
-            showToast(tr("Backend request timed out"), true);
-            if (afterCb) afterCb();
+            refreshStatus();
+            if (ok && then) then();
         });
-        xhr.send("extra=" + encodeURIComponent(extra));
+    }
+
+    // For the page that goes away: changed, and not on its way to the backend
+    function notSent(p) {
+        return appRoot[p + "Dirty"] && !(appRoot[p + "Saving"] && edited[p].sent === appRoot[p + "EditGen"]);
+    }
+
+    function flushRcDuration(afterCb) { flushEdited("rcDur", afterCb); }
+    function flushAhThresholds(afterCb) { flushEdited("ahThresh", afterCb); }
+    function flushHudStep(afterCb) { flushEdited("hudStep", afterCb); }
+
+    // Home: saves first, and stays open when that does not work. The next tap closes in any case.
+    function closeWhenSaved() {
+        if (closeTried) { closeRequested(); return; }
+        closeTried = true;
+        flushAhThresholds(function() { flushRcDuration(function() { flushHudStep(function() { closeRequested(); }); }); });
     }
 
     Timer {
@@ -1311,6 +1783,13 @@ Rectangle {
         interval: 1200
         repeat: false
         onTriggered: flushRcDuration(null)
+    }
+
+    Timer {
+        id: hudStepSaveTimer
+        interval: 800
+        repeat: false
+        onTriggered: flushHudStep(null)
     }
 
     function ventOnlyModeLabel(m) {
@@ -1336,6 +1815,7 @@ Rectangle {
     function starModeLabel(m) {
         if (m === "control") return "App";
         if (m === "carplay") return "CarPlay/AA";
+        if (m === "carplay_next") return tr("Switch Phone");
         if (m === "precond") return tr("Pre-cond.|label");
         if (m === "sli") return "SLI/ISLA";
         if (m === "script") return tr("Script");
@@ -1343,12 +1823,69 @@ Rectangle {
     }
 
     function starActionDesc(m) {
+        if (m === "control" && hudshimActive) return tr("Opens %1", brandAppName);
         if (m === "control") return tr("Opens %1 (set ★ to Home in car Settings)", brandAppName);
         if (m === "carplay") return tr("Jumps to Apple CarPlay or Android Auto");
+        if (m === "carplay_home") return tr("Opens CarPlay directly to the Home / App Grid");
+        if (m === "carplay_maps") return tr("Opens CarPlay directly to Maps (falls back to AA)");
+        if (m === "carplay_music") return tr("Opens Apple Music directly in CarPlay");
+        if (m === "carplay_nowplaying") return tr("Opens CarPlay directly to Now Playing");
+        if (m === "carplay_next") return tr("Cycles wireless CarPlay / Android Auto to the next paired phone");
+        if (m === "climate") return tr("Opens the native Climate control screen");
         if (m === "precond") return tr("Toggles battery pre-conditioning with native pop-up");
         if (m === "sli") return tr("Sends Speed Limit Info (ISLA mute) pulse + pop-up");
         if (m === "script") return tr("Runs star.sh from /rw_data/ioniqapp or USB stick");
         return tr("Off — stock %1 setting only", brandName);
+    }
+
+    function hwKeyDesc(m, needsShim) {
+        if (needsShim && !hudshimActive) {
+            if (m !== "off") return tr("Saved — requires addioCable active (reboot once)");
+            return tr("Off — requires addioCable (next reboot)");
+        }
+        return starActionDesc(m);
+    }
+
+    function hwKeyRow1() {
+        return [
+            { val: "off",           label: tr("Off"),          w: 82 },
+            { val: "control",       label: "App",              w: 86 },
+            { val: "carplay",       label: "CarPlay / AA",     w: 156 },
+            { val: "carplay_home",  label: tr("CarPlay Home"), w: 162 },
+            { val: "carplay_maps",  label: tr("CarPlay Maps"), w: 164 },
+            { val: "carplay_music", label: tr("Apple Music"),  w: 162 }
+        ];
+    }
+
+    function hwKeyRow2() {
+        var r = [
+            { val: "carplay_nowplaying", label: tr("Now Playing"),  w: 154 },
+            { val: "carplay_next",       label: tr("Switch Phone"), w: 156 },
+            { val: "climate",            label: tr("Climate"),      w: 126 },
+            { val: "precond",            label: tr("Pre-cond."),    w: 132 },
+            { val: "sli",                label: "SLI / ISLA",       w: 130 },
+            { val: "script",             label: tr("Script"),       w: 114 }
+        ];
+        return r.filter(function(o) { return evFeatures || o.val !== "precond"; });
+    }
+
+    function cpScaleDesc(v) {
+        if (v === "small")   return tr("Smaller text and buttons, more fits on the screen");
+        if (v === "default") return tr("The size CarPlay picks for this screen");
+        if (v === "medium")  return tr("Larger text and buttons");
+        if (v === "large")   return tr("The largest text and buttons");
+        if (v === "custom")  return tr("Set with a display.conf file, which is kept");
+        return tr("%1 % - set by hand", v);
+    }
+
+    function aaDpiDesc(v) {
+        if (!v || v === 0) return tr("Stock (240 DPI — Hyundai/Kia default)");
+        if (v === 140) return tr("140 DPI — Compact (max map & split cards)");
+        if (v === 160) return tr("160 DPI — Native 12.3\" (sharp widescreen sweet spot)");
+        if (v === 180) return tr("180 DPI — Balanced (roomier map & easy tap targets)");
+        if (v === 200) return tr("200 DPI — Medium (+20% space vs stock)");
+        if (v === 280) return tr("280 DPI — Large (bigger text & icons)");
+        return tr("Custom: %1 DPI", v);
     }
 
     function sliModeLabel(m) {
@@ -1381,6 +1918,11 @@ Rectangle {
     }
 
     function bootLogoLabel(pid) {
+        if (pid === "stock") {
+            return (bootLogoTarget && bootLogoTarget !== "hyundaiENew.mp4")
+                ? tr("Factory stock")
+                : tr("Stock — Hyundai E New");
+        }
         for (var i = 0; i < bootLogoPresets.length; i++) {
             if (bootLogoPresets[i].id === pid) {
                 return tr(bootLogoPresets[i].label);
@@ -1411,6 +1953,7 @@ Rectangle {
     }
 
     function adjustAhThreshold(key, newVal) {
+        if (!mayEdit("ahThresh")) return;
         var minVent = Math.max(10, Math.max(ahDrvT1, ahPasT1) + 2);
         if (key === "vent_t1") {
             ahVentT1 = Math.max(minVent, Math.min(40, newVal));
@@ -1480,70 +2023,17 @@ Rectangle {
         }
         ahThreshEditGen += 1;
         ahThreshDirty = true;
+        ahThreshFailed = false;
         ahSaveTimer.restart();
     }
 
-    function flushAhThresholds(afterCb) {
-        ahSaveTimer.stop();
-        if (!ahThreshDirty || isDestroyed) {
-            if (afterCb) afterCb();
-            return;
-        }
-        var sentGen = ahThreshEditGen;
-        var extra = "drv_t1=" + ahDrvT1 + ",drv_t2=" + ahDrvT2 + ",drv_t3=" + ahDrvT3
+    function ahThreshValues() {
+        return "drv_t1=" + ahDrvT1 + ",drv_t2=" + ahDrvT2 + ",drv_t3=" + ahDrvT3
                   + ",pas_t1=" + ahPasT1 + ",pas_t2=" + ahPasT2 + ",pas_t3=" + ahPasT3
                   + ",rl_t1=" + ahRlT1 + ",rl_t2=" + ahRlT2 + ",rl_t3=" + ahRlT3
                   + ",rr_t1=" + ahRrT1 + ",rr_t2=" + ahRrT2 + ",rr_t3=" + ahRrT3
                   + ",t_wheel=" + ahTWheel
                   + ",vent_t1=" + ahVentT1 + ",vent_t2=" + ahVentT2 + ",vent_t3=" + ahVentT3;
-        ahThreshSaving = true;
-        var xhr = new XMLHttpRequest();
-        var done = false;
-        xhr.open("POST", apiBase + "/api/autoheat/set");
-        xhr.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
-        xhr.onreadystatechange = function() {
-            if (done || xhr.readyState !== XMLHttpRequest.DONE) return;
-            done = true;
-            unwatchRequest(xhr);
-            ahThreshSaving = false;
-            if (isDestroyed) return;
-            if (xhr.status >= 200 && xhr.status < 300) {
-                var ok = false;
-                var msg = "";
-                try {
-                    var d = JSON.parse(xhr.responseText);
-                    ok = !!(d && d.ok);
-                    msg = (d && d.message) ? d.message : "";
-                } catch (e) {}
-                if (ok) {
-                    if (ahThreshEditGen === sentGen) {
-                        ahThreshDirty = false;
-                        showToast(msg || tr("Done"), false);
-                        fetchStatus(false);
-                    } else {
-                        ahSaveTimer.restart();
-                    }
-                } else {
-                    ahThreshDirty = false;
-                    showToast(msg || tr("Operation failed"), true);
-                    fetchStatus(false);
-                }
-            } else {
-                ahThreshDirty = false;
-                showToast(tr("Backend unreachable (HTTP %1)", xhr.status), true);
-            }
-            if (afterCb) afterCb();
-        };
-        watchRequest(xhr, 35000, function() {
-            if (done) return;
-            done = true;
-            ahThreshSaving = false;
-            if (isDestroyed) return;
-            ahThreshDirty = false;
-            showToast(tr("Backend request timed out"), true);
-            if (afterCb) afterCb();
-        });
-        xhr.send("extra=" + encodeURIComponent(extra));
     }
 
     Timer {
@@ -1599,7 +2089,7 @@ Rectangle {
                 summary: tr("Streams live battery state-of-charge and usable pack capacity to Apple Maps and Google Maps for automatic charging-stop planning."),
                 options: [
                     { name: tr("Auto|ev"), desc: tr("Selects the standard usable pack size for your detected model (77.4 kWh E-GMP or 49.0 kWh Inster).") },
-                    { name: tr("42 – 84 kWh"), desc: tr("Pins the exact usable battery capacity in kWh for accurate arrival SoC predictions.") },
+                    { name: tr("38.3 - 84 kWh / Custom"), desc: tr("Pins a preset or custom usable battery capacity (20 to 200 kWh) for accurate arrival SoC predictions.") },
                     { name: tr("Off|ev"), desc: tr("Stops sending EV battery telemetry to CarPlay and Android Auto navigation apps.") }
                 ],
                 note: ""
@@ -1627,6 +2117,18 @@ Rectangle {
                     { name: tr("Full"), desc: tr("Full two-way control of cabin temperature, HVAC modes, seat heating/cooling, and steering wheel heat.") }
                 ],
                 note: ""
+            };
+        }
+        if (key === "cp_radio") {
+            return {
+                title: tr("CarPlay Radio (FM)"),
+                summary: tr("Shows the FM stations your car receives in CarPlay's Radio app (experimental)."),
+                options: [
+                    { name: tr("Off|ev"), desc: tr("CarPlay has no app for the car's radio.") },
+                    { name: tr("View"), desc: tr("Station list, current station and its text. Nothing is sent to the radio.") },
+                    { name: tr("Full"), desc: tr("A tap on a station in CarPlay also starts it in the car.") }
+                ],
+                note: tr("With DAB, only the station that is on is shown. Pause turns the volume to 0 until you press Play.")
             };
         }
         if (key === "cp_style") {
@@ -1664,6 +2166,48 @@ Rectangle {
                 note: ""
             };
         }
+        if (key === "cp_theme") {
+            return {
+                title: tr("Day / Night Mode"),
+                summary: tr("Controls how wireless CarPlay and Android Auto switch between Day (light) and Night (dark) appearance. Applies live within 1 second with no reboot."),
+                options: [
+                    { name: tr("Hyundai UI"), desc: tr("Follows the head unit's White / Black display theme.") },
+                    { name: tr("Light Sensor"), desc: tr("Follows the vehicle's headlight and tunnel ambient light sensor.") },
+                    { name: tr("Dark if Either"), desc: tr("Switches to dark mode when either the car UI is dark or the light sensor detects a tunnel / night.") },
+                    { name: tr("Dark"), desc: tr("Always requests dark appearance.") },
+                    { name: tr("Light"), desc: tr("Always requests light appearance.") }
+                ],
+                note: tr("In Apple CarPlay, open Settings -> Appearance and select Automatic (iOS defaults to Always Dark and ignores car night-mode updates until set to Automatic).")
+            };
+        }
+        if (key === "cp_hotspot") {
+            return {
+                title: tr("Car Hotspot Wi-Fi"),
+                summary: tr("The Wi-Fi the car opens for wireless CarPlay and Android Auto. Change it only if sound and picture stop for a moment again and again."),
+                options: [
+                    { name: tr("Automatic"), desc: tr("5 GHz with the channel width that fits your region. Best for most cars.") },
+                    { name: tr("5 GHz, narrow"), desc: tr("A 20 MHz channel: slower, but it can reach the phone better. Try this first.") },
+                    { name: tr("5 GHz, 40 MHz"), desc: tr("A wider channel: more room for CarPlay Ultra, but easier to disturb. Only as a test.") },
+                    { name: tr("2.4 GHz"), desc: tr("Longer range, but slower and shared with Bluetooth. Only as a test.") }
+                ],
+                note: tr("Takes effect after a restart of the screen.")
+            };
+        }
+        if (key === "cp_scale" || key === "cp_scale_ultra") {
+            return {
+                title: key === "cp_scale" ? tr("CarPlay Display Scale") : tr("CarPlay Ultra Display Scale"),
+                summary: key === "cp_scale"
+                         ? tr("How large CarPlay draws its text and buttons. The picture stays sharp and fills the same space.")
+                         : tr("The size of text and buttons in the full-screen Ultra style. In Split Screen the setting of normal CarPlay counts."),
+                options: [
+                    { name: tr("Small"), desc: cpScaleDesc("small") },
+                    { name: tr("Default"), desc: cpScaleDesc("default") },
+                    { name: tr("Medium"), desc: cpScaleDesc("medium") },
+                    { name: tr("Large"), desc: cpScaleDesc("large") }
+                ],
+                note: tr("Experimental: the iPhone may change the size only in steps, and Ultra may ignore it. Disconnect and reconnect the phone to apply.")
+            };
+        }
         if (key === "skip_confirm") {
             return {
                 title: tr("Auto-confirm safety disclaimer"),
@@ -1684,6 +2228,73 @@ Rectangle {
                     { name: tr("Disabled"), desc: tr("Keeps projection connected in the background on the Home screen until you tap CarPlay / Android Auto.") }
                 ],
                 note: ""
+            };
+        }
+        if (key === "multitouch") {
+            return {
+                title: tr("Two-finger gestures (CarPlay)"),
+                summary: tr("Zoom and move the map with two fingers in wireless CarPlay, as on the iPhone. Experimental."),
+                options: [
+                    { name: tr("Enabled"), desc: tr("The iPhone is told about a second finger. The app on the phone decides what two fingers do.") },
+                    { name: tr("Disabled"), desc: tr("Factory behavior: CarPlay follows one finger only.") }
+                ],
+                note: tr("Wireless CarPlay only, and needs an addioCable version with this feature. After changing it, disconnect CarPlay once and connect it again. If touch does not work with it, CarPlay connects again with one finger.")
+            };
+        }
+        if (key === "mute_pause") {
+            return {
+                title: tr("Pause music while muted (CarPlay)"),
+                summary: tr("Pauses the music, podcast or audiobook on the iPhone when you mute the car with the steering wheel button, and goes on when you unmute."),
+                options: [
+                    { name: tr("Enabled"), desc: tr("Unmuting only takes back the pause of the mute button. What you paused, started or chose yourself since then stays as it is, and so does everything during a call.") },
+                    { name: tr("Disabled"), desc: tr("Factory behavior: muting only turns off the sound.") }
+                ],
+                note: tr("Wireless CarPlay only, and needs an addioCable version with this feature. After switching it on, disconnect CarPlay once and connect it again.")
+            };
+        }
+        if (key === "dual_nav") {
+            return {
+                title: tr("Dual Navigation (Built-in + CarPlay / AA)"),
+                summary: tr("Allows built-in Hyundai/Kia navigation (e.g. for EV battery preconditioning or speed cameras) and CarPlay / Android Auto navigation (Waze, Google Maps, Apple Maps) to run simultaneously without canceling each other."),
+                options: [
+                    { name: tr("Enabled"), desc: tr("Keeps both routes active at the same time.") },
+                    { name: tr("Disabled"), desc: tr("Factory behavior: starting navigation in one cancels the other.") }
+                ],
+                note: tr("Requires addioCable installed (takes effect live for wireless & wired projection).")
+            };
+        }
+        if (key === "tbt_source") {
+            return {
+                title: tr("Cluster / HUD Directions Source"),
+                summary: tr("Chooses which navigation system draws Turn-by-Turn arrows and distance in the instrument cluster and Head-Up Display."),
+                options: [
+                    { name: tr("Phone (CarPlay / AA)"), desc: tr("Displays Apple Maps / Google Maps directions from CarPlay / Android Auto on the cluster and HUD.") },
+                    { name: tr("Built-in Navigation"), desc: tr("Keeps factory Hyundai/Kia navigation arrows on the cluster and HUD (ideal when using Dual Navigation or CarPlay Waze).") }
+                ],
+                note: tr("Requires addioCable installed (takes effect live with no reboot).")
+            };
+        }
+        if (key === "aa_dpi") {
+            return {
+                title: tr("Android Auto Display Scale (DPI)"),
+                summary: tr("Changes the logical density reported to Android Auto on the 12.3\" 1920x720 widescreen. Lower DPI shows more map area and Coolwalk cards; higher DPI enlarges text and buttons."),
+                options: [
+                    { name: tr("Stock"), desc: tr("Hyundai/Kia factory 240 DPI density.") },
+                    { name: "140 / 160 DPI", desc: tr("140 = compact max map; 160 = native 12.3\" sharp widescreen sweet spot.") },
+                    { name: "180 / 200 / 280 DPI", desc: tr("180 = balanced; 200 = +20% space vs stock; 280 = larger text & icons.") }
+                ],
+                note: tr("Active wireless Android Auto reconnects automatically in ~2 seconds to apply the new scale (no reboot needed).")
+            };
+        }
+        if (key === "aa_dhu") {
+            return {
+                title: tr("Parked apps (Android Auto)"),
+                summary: tr("Shows official parked apps such as YouTube and Layby in Android Auto while you are stationary or charging. Experimental."),
+                options: [
+                    { name: tr("Enabled"), desc: tr("The car reports itself to Android Auto as Google's Desktop Head Unit. Driving restrictions are not touched: video stops as soon as the car moves.") },
+                    { name: tr("Disabled"), desc: tr("Factory behavior: Android Auto gets the car's own make and model.") }
+                ],
+                note: tr("Needs an addioCable version with this feature. If an app does not appear, forget the car in Android Auto on the phone and pair again. If it is still missing, restart the phone and the car's screen. Works only while Google accepts this name.")
             };
         }
         if (key === "fast_boot") {
@@ -1818,10 +2429,22 @@ Rectangle {
                 title: tr("Manual Battery Pre-conditioning"),
                 summary: tr("Triggers high-voltage battery pack heating on demand before DC fast charging without entering a charger in stock Hyundai Navigation."),
                 options: [
-                    { name: tr("ON"), desc: tr("Sends CAN 0x4ED / 0x0C7 pre-conditioning requests for up to 30 minutes when battery temperature is below ~21 °C.") },
+                    { name: tr("ON"), desc: tr("Sends CAN pre-conditioning requests for up to your chosen max duration (30, 45, or 60 min; re-arms automatically at 30 min) when battery temperature is below ~21 °C.") },
                     { name: tr("Off"), desc: tr("Stops manual battery heating immediately.") }
                 ],
                 note: tr("Requires Battery Conditioning Mode enabled in the car's EV Settings and sufficient HV battery SoC.")
+            };
+        }
+        if (key === "auto_precond") {
+            return {
+                title: tr("Auto Preconditioning (Google / Apple Maps)"),
+                summary: tr("Automatically starts and stops HV battery pre-conditioning when navigating to a >= 50 kW DC fast charger in Google Maps (Android Auto) or Apple Maps EV Routing (CarPlay)."),
+                options: [
+                    { name: tr("Enabled"), desc: tr("Triggers heating automatically when approaching a DC fast charger with battery temp < 20 °C and SoC >= %1%, and stops when leaving the route or arriving.", precondMinSoc) },
+                    { name: tr("Min SoC (15%–30%)"), desc: tr("Sets the minimum HV battery SoC required for automatic pre-conditioning (e.g. 17% for newer E-GMP BMS, 20% default for older BMS).") },
+                    { name: tr("Disabled"), desc: tr("Only manual battery pre-conditioning or stock Hyundai Navigation triggers battery heating.") }
+                ],
+                note: tr("Requires addioCable installed (writes /rw_data/om/aa-precond & aa-precond-min-soc; takes effect live with no reboot).")
             };
         }
         if (key === "star_console") {
@@ -1848,6 +2471,85 @@ Rectangle {
                 note: ""
             };
         }
+        if (key === "star_toggle") {
+            return {
+                title: tr("Press Star (★) Again for Home"),
+                summary: tr("Works with remapped buttons set to App, CarPlay / AA, or Climate. Pressing again returns to Home (or back to CarPlay / AA from Climate). CarPlay sub-page shortcuts stay inside CarPlay so you can switch apps directly."),
+                options: [],
+                note: ""
+            };
+        }
+        if (key === "map_key") {
+            return {
+                title: tr("Console MAP Button"),
+                summary: tr("Intercepts the physical center-console MAP button before Hyundai Navigation opens and runs your chosen shortcut instead."),
+                options: [
+                    { name: tr("Off"), desc: tr("Keeps the stock Hyundai MAP button behavior.") },
+                    { name: tr("CarPlay Shortcuts"), desc: tr("Jumps straight into CarPlay Home / Apps, Maps, Apple Music, or Now Playing (falls back to Android Auto when active).") },
+                    { name: tr("Climate / App / Actions"), desc: tr("Opens the native Climate screen, IONIQ Control, pre-conditioning, SLI mute, or your custom star.sh script.") }
+                ],
+                note: tr("Requires addioCable's early-boot shim (active immediately on AIO installs; reboot once after upgrading).")
+            };
+        }
+        if (key === "nav_key") {
+            return {
+                title: tr("Console NAV Button"),
+                summary: tr("Intercepts the physical center-console NAV button independently from MAP — ideal for CarPlay Home / App Grid, Maps, or Climate."),
+                options: [
+                    { name: tr("Off"), desc: tr("Keeps the stock Hyundai NAV button behavior.") },
+                    { name: tr("CarPlay Shortcuts"), desc: tr("Jumps straight into CarPlay Home / Apps, Maps, Apple Music, or Now Playing (falls back to Android Auto when active).") },
+                    { name: tr("Climate / App / Actions"), desc: tr("Opens the native Climate screen, IONIQ Control, pre-conditioning, SLI mute, or your custom star.sh script.") }
+                ],
+                note: tr("Requires addioCable's early-boot shim (active immediately on AIO installs; reboot once after upgrading).")
+            };
+        }
+        if (key === "media_key") {
+            return {
+                title: tr("Console MEDIA Button"),
+                summary: tr("Intercepts the physical center-console MEDIA button independently — ideal for jumping straight to Apple Music or Now Playing in CarPlay."),
+                options: [
+                    { name: tr("Off"), desc: tr("Keeps the stock Hyundai MEDIA button behavior.") },
+                    { name: tr("CarPlay Shortcuts"), desc: tr("Jumps straight into CarPlay Home / Apps, Maps, Apple Music, or Now Playing (falls back to Android Auto when active).") },
+                    { name: tr("Climate / App / Actions"), desc: tr("Opens the native Climate screen, IONIQ Control, pre-conditioning, SLI mute, or your custom star.sh script.") }
+                ],
+                note: tr("Requires addioCable's early-boot shim (active immediately on AIO installs; reboot once after upgrading).")
+            };
+        }
+        if (key === "mode_key") {
+            return {
+                title: tr("Steering-Wheel MODE Button"),
+                summary: tr("Intercepts the steering-wheel MODE button (instead of cycling FM/DAB/BT sources) and triggers your chosen shortcut while driving."),
+                options: [
+                    { name: tr("Off"), desc: tr("Keeps the stock steering-wheel audio source cycling.") },
+                    { name: tr("CarPlay Shortcuts"), desc: tr("Jumps straight into CarPlay Home / Apps, Maps, Apple Music, or Now Playing (falls back to Android Auto when active).") },
+                    { name: tr("Climate / App / Actions"), desc: tr("Opens Climate, IONIQ Control, battery pre-conditioning, SLI mute, or star.sh.") }
+                ],
+                note: tr("Requires addioCable's early-boot shim (active immediately on AIO installs; reboot once after upgrading).")
+            };
+        }
+        if (key === "swrc_swap") {
+            return {
+                title: tr("Reverse Steering-Wheel Track Controls"),
+                summary: tr("Swaps the steering-wheel Seek/Track rocker so pushing Up skips to the Next track and pushing Down goes to the Previous track — for both short presses and long fast-forward/rewind."),
+                options: [
+                    { name: tr("Enabled"), desc: tr("Up = Next Track / Fast-Forward, Down = Previous Track / Rewind across CarPlay, Android Auto, Radio, Bluetooth, and USB.") },
+                    { name: tr("Disabled"), desc: tr("Keeps Hyundai/Kia's factory rocker direction (Up = Previous, Down = Next).") }
+                ],
+                note: tr("Takes effect live with no reboot when addioCable is installed (reboot once after upgrading addioCable).")
+            };
+        }
+        if (key === "tunekey_mode") {
+            return {
+                title: tr("Console Tune Switch"),
+                summary: tr("Uses the center-console TUNE switch to skip tracks and toggle Play/Pause while CarPlay or Android Auto owns media playback, without affecting FM/DAB radio when radio is playing."),
+                options: [
+                    { name: tr("Off"), desc: tr("Keeps the factory TUNE switch behavior (radio tuning only).") },
+                    { name: tr("Up = Next"), desc: tr("Push Up for Next Track, Down for Previous Track, and press the switch to toggle Play/Pause.") },
+                    { name: tr("Up = Previous"), desc: tr("Push Up for Previous Track, Down for Next Track, and press the switch to toggle Play/Pause.") }
+                ],
+                note: tr("Applies live within 1 second (no reboot) when addioCable is active, for both wired and wireless CarPlay and Android Auto.")
+            };
+        }
         if (key === "statusbar") {
             return {
                 title: tr("Status Bar Quick Buttons"),
@@ -1865,7 +2567,8 @@ Rectangle {
                 summary: tr("Replaces one of the right-hand Split-Screen widget cards with a live EV power, efficiency, 12V battery, and pack temperature dashboard."),
                 options: [
                     { name: tr("Off"), desc: tr("Keeps all factory Hyundai Split-Screen cards.") },
-                    { name: tr("Energy / Compass / Clock / EV"), desc: tr("Chooses which host Split-Screen card displays the live EV telemetry panel (reboot once after changing host slot).") }
+                    { name: tr("Energy / Compass / Clock / EV"), desc: tr("Chooses which host Split-Screen card displays the live EV telemetry panel (reboot once after changing host slot).") },
+                    { name: tr("Upper display (Power / Consumption / Next Stop)"), desc: tr("Choose the top section of the Split-Screen EV Dashboard, including live Next Stop ETA from CarPlay / Android Auto and the Just-in-Time Battery Preconditioning advisor. You can also tap the top of the panel to cycle views anytime.") }
                 ],
                 note: ""
             };
@@ -1879,6 +2582,16 @@ Rectangle {
                     { name: tr("Compass") + " / " + tr("Clock"), desc: tr("Chooses the card that shows the panel. Turn that card on in the car's Split Screen settings and reboot once after switching.") }
                 ],
                 note: ""
+            };
+        }
+        if (key === "drivedata") {
+            return {
+                title: tr("Drive data (beta)"),
+                summary: tr("Shows acceleration, 0–100 and 80–120 km/h times and, on petrol cars, fuel use. It only reads what the car already sends."),
+                options: [
+                    { name: tr("Off"), desc: tr("Nothing is read or calculated.") }
+                ],
+                note: tr("Decoded from the car's CAN data and checked on one recording of a drive in an Inster. Not yet confirmed on other cars.")
             };
         }
         if (key === "service") {
@@ -1905,9 +2618,88 @@ Rectangle {
                 note: tr("Tap Test while the car is in READY mode to verify which method works best on your model year.")
             };
         }
+        if (key === "faw") {
+            return {
+                title: tr("Forward Attention Warning (FAW)"),
+                summary: tr("Automatically disables the steering-column camera Forward Attention Warning (driver gaze alert) once after each ignition start — without overriding manual re-enabling later in the drive."),
+                options: [
+                    { name: tr("Enabled"), desc: tr("Uses the head unit's native AppSetup Driver Attention setting (and vehicle-matched CAN fallback before first reboot) once per ignition cycle. Safely skipped on cars without an attention camera.") },
+                    { name: tr("Disabled"), desc: tr("Leaves factory Forward Attention Warning enabled on startup.") }
+                ],
+                note: tr("Tap Test while the car is in READY mode to verify it disables immediately (reboot once after enabling for native AppSetup auto-off on every cold boot).")
+            };
+        }
+        if (key === "lka") {
+            return {
+                title: tr("Lane Safety on Ignition"),
+                summary: tr("Automatically switches Lane Keeping Assist (LKA) to Warning Only or Off once after each ignition start, without overriding manual steering-wheel Lane button presses later in the drive."),
+                options: [
+                    { name: tr("Stock"), desc: tr("Leaves factory Lane Safety behavior enabled on startup.") },
+                    { name: tr("Warning Only"), desc: tr("Switches Lane Safety to Lane Departure Warning (LDW) on cars with multi-option Lane Safety, or Off on GSR2 2-state cars.") },
+                    { name: tr("Off"), desc: tr("Turns Lane Safety off once per ignition start via the head unit's native AppSetup setting.") }
+                ],
+                note: tr("Only applies while parked (skipped while driving to avoid GSR2 safety popups). Restart the screen once after first enabling so the native AppSetup bridge loads at startup.")
+            };
+        }
+        if (key === "hud_brightness") {
+            return {
+                title: tr("HUD Auto-Brightness"),
+                summary: tr("Automatically adjusts the Head-Up Display brightness (levels 1-20) to match either the instrument cluster illumination dimmer or Day / Night light sensor transitions."),
+                options: [
+                    { name: tr("Off"), desc: tr("Leaves HUD brightness fully manual in the factory Vehicle -> Head-Up Display menu.") },
+                    { name: tr("Follow Cluster"), desc: tr("Mirrors the instrument cluster illumination level (1-20) plus your chosen offset (-5 to +5).") },
+                    { name: tr("Day / Night"), desc: tr("Switches automatically between your chosen Day (1-20) and Night (1-20) brightness levels when headlights or tunnels trigger night mode.") }
+                ],
+                note: tr("Safely skipped on vehicles without a Head-Up Display. Reboot once after first enabling so the native AppSetup display bridge loads at startup.")
+            };
+        }
+        if (key === "ah_off_min") {
+            return {
+                title: tr("Auto-Off Timer"),
+                summary: tr("Automatically turns off only the seats and steering wheel that Ignition Auto-Heat switched on after the chosen time."),
+                options: [
+                    { name: tr("Off"), desc: tr("Leaves auto-heated seats and steering wheel on until you change them or switch the car off.") },
+                    { name: tr("5 - 20 min"), desc: tr("Sends a one-shot turn-off command after the timer expires; manually changed seats are left alone.") }
+                ],
+                note: ""
+            };
+        }
+        if (key === "charge_control") {
+            return {
+                title: tr("Charging Control"),
+                summary: tr("Sends local Start or Stop charging commands over the vehicle CAN bus while plugged in (experimental)."),
+                options: [
+                    { name: tr("Start charge"), desc: tr("Requests the vehicle to start or resume charging while plugged in.") },
+                    { name: tr("Stop charge"), desc: tr("Requests the vehicle to stop the current charging session.") }
+                ],
+                note: tr("On DC fast chargers, stopping a session may require re-authenticating at the charger before charging can resume.")
+            };
+        }
+        if (key === "mute_ims_osd") {
+            return {
+                title: tr("Mute seat memory driving popup"),
+                summary: tr("Hides only the Seat Memory not-available-while-driving popup banner while keeping parked save and recall popups intact."),
+                options: [
+                    { name: tr("Off"), desc: tr("Shows all factory seat memory popup notifications.") },
+                    { name: tr("On"), desc: tr("Suppresses the driving-lockout seat memory banner in AppOSDManager.") }
+                ],
+                note: ""
+            };
+        }
+        if (key === "ev6_home") {
+            return {
+                title: tr("Kia EV6 Home screen graphic"),
+                summary: tr("Replaces the generic SUV illustration inside the eco3.0 Home screen battery widget with a Kia EV6 silhouette."),
+                options: [
+                    { name: tr("Off"), desc: tr("Uses the factory Home screen battery widget illustration.") },
+                    { name: tr("On"), desc: tr("Shows the Kia EV6 silhouette while keeping the live battery charge fill intact.") }
+                ],
+                note: ""
+            };
+        }
         if (key === "lang") {
             return {
-                title: tr("Language / Lingua"),
+                title: tr("Language"),
                 summary: tr("Changes the display language of IONIQ Control, backend toast notifications, and the on-screen touch keyboard immediately without rebooting."),
                 options: [
                     { name: tr("Persistent Preference"), desc: tr("Saved in /rw_data/ioniqapp/settings.conf and remembered across reboots.") }
@@ -1930,7 +2722,7 @@ Rectangle {
         if (key === "sys_info") {
             return {
                 title: tr("System Information"),
-                summary: tr("Displays the installed IONIQ Control version, Gen5W_L firmware build, Day/Night theme state, and local root backend health."),
+                summary: tr("Displays the installed versions of IONIQ Tools and addioCable, Gen5W_L firmware build, Day/Night theme state, and local root backend health."),
                 options: [
                     { name: tr("Automatic Day / Night"), desc: tr("Follows the instrument cluster dimmer and headlight sensor live via AppHomeModel.") },
                     { name: tr("Local Backend (127.0.0.1:8787)"), desc: tr("Executes privileged head-unit actions locally on the loopback interface with zero external network exposure.") }
@@ -2101,6 +2893,7 @@ Rectangle {
 
     Component.onCompleted: {
         readBrandFallback();
+        readLangFallback();
         fetchStatus(true);
         fetchSavedWifi();
     }
@@ -2108,7 +2901,12 @@ Rectangle {
     Component.onDestruction: {
         ahSaveTimer.stop();
         rcDurSaveTimer.stop();
+        hudStepSaveTimer.stop();
+        if (notSent("ahThresh")) saveAndForget("/api/autoheat/set", ahThreshValues());
+        if (notSent("rcDur")) saveAndForget("/api/rclimate/set", rcDurValues());
+        if (notSent("hudStep")) saveAndForget("/api/hud/set", hudStepValues());
         isDestroyed = true;
+        page.gone = true;
         pollTimer.stop();
         fastRevalidateTimer.stop();
         statusWatchdog.stop();
@@ -2120,8 +2918,27 @@ Rectangle {
         if (scanXhr) { try { scanXhr.abort(); } catch (e) {} scanXhr = null; }
     }
 
+    // Until the first answer nothing is known: all switches would show "off", and a tap would change the wrong way.
+    // The title bar with "Home" stays free. Without a good answer it goes away after 12 s.
+    Rectangle {
+        id: firstLoadCover
+        objectName: "firstLoadCover"
+        x: 0; y: 180; width: 1920; height: 540
+        z: 9
+        visible: initialLoadPending
+        color: cBg
+        MouseArea { anchors.fill: parent }
+        Text {
+            anchors.centerIn: parent
+            text: tr("Loading...")
+            color: cTextSub
+            font.family: "HKMC_FONT_R"
+            font.pixelSize: 34
+        }
+    }
+
     // =========================================================================
-    // OEM TITLE BAR (y: 90..180, height: 90px)
+    // OEM TITLE BAR (y: 90..180, height: 90px) — Luce USM Flat Chrome
     // =========================================================================
     Rectangle {
         id: titleBar
@@ -2136,57 +2953,53 @@ Rectangle {
 
         // Left OEM Title Buttons
         Row {
-            anchors.left: parent.left; anchors.leftMargin: 16
+            anchors.left: parent.left; anchors.leftMargin: 20
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 10
+            spacing: 12
 
             Rectangle {
-                width: 174; height: 68; radius: 14
+                width: 152; height: 60; radius: 12
                 color: backMa.pressed ? cBtnPressed : cBtnBg
                 border.color: backMa.pressed ? cAccent : cBtnBorder
                 border.width: 1
                 Text {
                     anchors.centerIn: parent
-                    text: "<  Home"
+                    text: "<  " + tr("Home")
                     color: backMa.pressed ? cAccent : cText
                     font.family: "HKMC_FONT_R"
-                    font.pixelSize: 32
+                    font.bold: false
+                    font.pixelSize: 28
+                    width: parent.width - 16; height: parent.height
+                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18
                 }
                 MouseArea {
                     id: backMa; anchors.fill: parent
                     onClicked: {
                         playBeep();
-                        var finishClose = function() {
-                            if (appRoot.rcDurDirty) {
-                                appRoot.flushRcDuration(function() { appRoot.closeRequested(); });
-                            } else {
-                                appRoot.closeRequested();
-                            }
-                        };
-                        if (appRoot.ahThreshDirty) {
-                            appRoot.flushAhThresholds(finishClose);
-                        } else {
-                            finishClose();
-                        }
+                        appRoot.closeWhenSaved();
                     }
                 }
             }
 
+            // Safety UX: only show amber Reboot (required) next to < Home when a reboot is actually pending
             Rectangle {
-                width: cpRebootPending ? 280 : 196; height: 68; radius: 14
-                color: rbTopMa.pressed ? cBtnPressed : cBtnBg
-                border.color: cpRebootPending ? cWarn : (rbTopMa.pressed ? cAccent : cBtnBorder)
-                border.width: cpRebootPending ? 2 : 1
+                visible: rebootNeeded
+                width: 268; height: 60; radius: 12
+                color: rbTopMa.pressed ? cBtnPressed : cWarnBg
+                border.color: cWarn
+                border.width: 2
                 Text {
                     anchors.centerIn: parent
-                    text: cpRebootPending ? tr("Reboot (required)") : tr("Reboot")
-                    color: cpRebootPending ? cWarn : (rbTopMa.pressed ? cAccent : cText)
-                    font.family: cpRebootPending ? "HKMC_FONT_B" : "HKMC_FONT_R"
-                    font.pixelSize: 30
+                    text: tr("Reboot (required)")
+                    color: cWarn
+                    font.family: "HKMC_FONT_R"
+                    font.bold: false
+                    font.pixelSize: 25
                     width: parent.width - 16; height: parent.height
                     horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                     fontSizeMode: Text.HorizontalFit
-                    minimumPixelSize: 24
+                    minimumPixelSize: 20
                 }
                 MouseArea {
                     id: rbTopMa; anchors.fill: parent
@@ -2195,29 +3008,39 @@ Rectangle {
             }
         }
 
-        // Centered OEM Bold Title
+        // Centered Luce USM Regular Title
         Text {
             anchors.centerIn: parent
             text: brandAppName
-            color: cText
-            font.family: "HKMC_FONT_B"
-            font.pixelSize: 42
+            color: cTextStrong
+            font.family: "HKMC_FONT_R"
+            font.bold: false
+            font.pixelSize: 38
         }
 
-        // Right Status Indicator Pill
+        // Right Borderless Luce Status Indicator
+        Text {
+            id: topStatusMeasure
+            visible: false
+            textFormat: Text.PlainText
+            text: topStatusTxt.text
+            font.family: "HKMC_FONT_R"
+            font.pixelSize: fs(23)
+        }
         Row {
             anchors.right: parent.right; anchors.rightMargin: 28
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 12
+            spacing: 10
 
             Rectangle {
-                width: 12; height: 12; radius: 6
+                width: 8; height: 8; radius: 4
                 anchors.verticalCenter: parent.verticalCenter
                 color: !backendOnline ? (initialLoadPending ? cTextSub : cDanger) : (wifiConnected ? cTeal : cTextSub)
             }
             Text {
+                id: topStatusTxt
                 anchors.verticalCenter: parent.verticalCenter
-                width: Math.min(implicitWidth, 640)
+                width: Math.min(Math.ceil(topStatusMeasure.implicitWidth) + 4, 620)
                 horizontalAlignment: Text.AlignRight
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
@@ -2226,7 +3049,8 @@ Rectangle {
                       : (wifiConnected ? (wifiSsid + (wifiIpv4 ? (" · " + wifiIpv4) : "")) : tr("Wi-Fi disconnected"))
                 color: cTextSub
                 font.family: "HKMC_FONT_R"
-                font.pixelSize: fs(26)
+                font.bold: false
+                font.pixelSize: fs(23)
                 fontSizeMode: Text.HorizontalFit
                 minimumPixelSize: 17
             }
@@ -2234,19 +3058,12 @@ Rectangle {
 
         Rectangle {
             anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-            height: 2; color: cDividerStrong
-        }
-        Rectangle {
-            x: 0; y: 90; width: 1920; height: 8
-            gradient: Gradient {
-                GradientStop { position: 0.0; color: th.titleShadow }
-                GradientStop { position: 1.0; color: "#00000000" }
-            }
+            height: 1; color: cDividerStrong
         }
     }
 
     // =========================================================================
-    // LEFT CATEGORY MENU (x: 0..380, y: 180..720) — 6 OOTB Hyundai Tabs
+    // LEFT CATEGORY MENU (x: 0..380, y: 180..720) — Luce USM Bottom-Glow Rail
     // =========================================================================
     Rectangle {
         id: leftRail
@@ -2269,44 +3086,39 @@ Rectangle {
                     { title: tr("Settings"), sub: tr("Language & app info") }
                 ]
                 delegate: Rectangle {
-                    width: 378
-                    height: 70
+                    width: 379
+                    height: 68
                     property bool active: appRoot.currentTab === index
-                    color: tabMa.pressed ? cRowPressed : (active ? cRailActiveBg : "transparent")
+                    color: tabMa.pressed ? cRowPressed : "transparent"
 
-                    Column {
+                    // Bottom-up translucent accent glow on selected tab
+                    Rectangle {
+                        anchors.fill: parent
+                        visible: parent.active
+                        gradient: Gradient {
+                            GradientStop { position: 0.0; color: "transparent" }
+                            GradientStop { position: 1.0; color: appRoot.hexToRgba(cAccent, isDay ? 0.14 : 0.16) }
+                        }
+                    }
+
+                    Text {
                         anchors.verticalCenter: parent.verticalCenter
-                        anchors.left: parent.left; anchors.leftMargin: 30
-                        anchors.right: parent.right; anchors.rightMargin: 18
-                        spacing: 2
-
-                        Text {
-                            text: modelData.title
-                            color: parent.parent.active ? cAccent : cText
-                            font.family: parent.parent.active ? "HKMC_FONT_B" : "HKMC_FONT_R"
-                            font.pixelSize: 28
-                            height: 34; verticalAlignment: Text.AlignVCenter
-                            elide: Text.ElideRight
-                            width: parent.width
-                        }
-                        Text {
-                            text: modelData.sub
-                            color: parent.parent.active ? cAccent : cTextSub
-                            opacity: parent.parent.active ? 0.85 : 1.0
-                            font.family: "HKMC_FONT_R"
-                            font.pixelSize: fs(19)
-                            fontSizeMode: Text.HorizontalFit
-                            minimumPixelSize: 17
-                            elide: Text.ElideRight
-                            width: parent.width
-                            height: 28; verticalAlignment: Text.AlignVCenter
-                        }
+                        x: 34
+                        width: parent.width - 52
+                        text: modelData.title
+                        color: parent.active ? cTextStrong : cText
+                        opacity: parent.active ? 1.0 : 0.82
+                        font.family: "HKMC_FONT_R"
+                        font.bold: false
+                        font.pixelSize: 29
+                        height: 40; verticalAlignment: Text.AlignVCenter
+                        elide: Text.ElideRight
                     }
 
                     Rectangle {
                         anchors.bottom: parent.bottom
                         anchors.left: parent.left; anchors.right: parent.right
-                        height: parent.active ? 3 : 1
+                        height: parent.active ? 2 : 1
                         color: parent.active ? cAccent : cDivider
                     }
 
@@ -2334,17 +3146,17 @@ Rectangle {
         }
 
         Text {
-            anchors.left: parent.left; anchors.leftMargin: 30
-            anchors.bottom: parent.bottom; anchors.bottomMargin: 18
+            anchors.left: parent.left; anchors.leftMargin: 34
+            anchors.bottom: parent.bottom; anchors.bottomMargin: 16
             text: (mockMode ? "VM Mock · " : "Gen5W_L · ") + "Uptime " + formatUptime(sysUptime)
             color: cTextSub
             font.family: "HKMC_FONT_R"
-            font.pixelSize: fs(20)
+            font.pixelSize: fs(19)
         }
 
         Rectangle {
             anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
-            width: 2; color: cDividerStrong
+            width: 1; color: cDividerStrong
         }
     }
 
@@ -2355,11 +3167,11 @@ Rectangle {
         id: contentArea
         x: 380; y: 180; width: 1540; height: 540
 
-        // Floating OEM Toast Notification
+        // Floating OEM Toast Notification (confined to Column 2 so Column 3 Reboot/footer stays unobstructed)
         Rectangle {
             id: toastBanner
             visible: toastText.length > 0
-            x: 36; y: parent.height - 76; width: parent.width - 72; height: 58; radius: 12
+            x: 24; y: parent.height - 76; width: 902; height: 58; radius: 12
             z: 90
             color: toastIsError ? cToastErrBg : cToastBg
 
@@ -2410,18 +3222,22 @@ Rectangle {
 
                 // Row 1: CarPlay Wireless (Live Toggle)
                 Rectangle {
+                    visible: cpInstalled
                     width: parent.width; height: 90
+                    opacity: (cpWaitingAdapter && !cpShimLoaded) ? 0.55 : 1.0
                     color: appRoot.helpTopic === "cp_live" ? cRailActiveBg : ((rowCpHelpMa.pressed || rowCpMa.pressed) ? cRowPressed : "transparent")
                     Rectangle { visible: appRoot.helpTopic === "cp_live"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
 
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
-                        anchors.left: parent.left; anchors.leftMargin: 36
-                        anchors.right: cpSwitch.left; anchors.rightMargin: 24
+                        anchors.left: cpSwitch.right; anchors.leftMargin: 20
+                        anchors.right: parent.right; anchors.rightMargin: 88
                         spacing: 0
 
                         Text {
-                            text: "CarPlay Wireless"
+                            width: parent.width; elide: Text.ElideRight
+                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: fs(20)
+                            text: tr("CarPlay Wireless")
                             color: cTextStrong
                             font.family: "HKMC_FONT_R"
                             font.pixelSize: 32
@@ -2434,7 +3250,9 @@ Rectangle {
                                      ? tr("Starting CarPlay AP...")
                                      : (cpWiredboot
                                         ? tr("Wiredboot mode active — tap to resume Wireless CarPlay")
-                                        : tr("Paused — tap to resume AP & iap2bt without reboot")))
+                                        : (cpWaitingAdapter
+                                           ? tr("Waiting for 5 GHz USB Wi-Fi adapter — wired projection active")
+                                           : tr("Paused — tap to resume AP & iap2bt without reboot"))))
                             color: cpWiredboot ? cWarn : cTextSub
                             font.family: "HKMC_FONT_R"
                             font.pixelSize: fs(22)
@@ -2448,37 +3266,46 @@ Rectangle {
 
                     Rectangle {
                         id: cpSwitch
-                        anchors.right: parent.right; anchors.rightMargin: 36
+                        anchors.left: parent.left; anchors.leftMargin: 28
                         anchors.verticalCenter: parent.verticalCenter
-                        width: 104; height: 50; radius: 25
+                        width: 40; height: 40; radius: 8
                         color: cpApActive ? cAccent : cSwitchOff
-
-                        Rectangle {
-                            width: 40; height: 40; radius: 20
-                            y: 5
-                            x: cpApActive ? 59 : 5
-                            color: "#FFFFFF"
-                            Behavior on x { NumberAnimation { duration: 150 } }
-                        }
+                        border.width: 1
+                        border.color: cpApActive ? cAccent : cBtnBorder
+                        Loader { anchors.fill: parent; active: cpApActive; sourceComponent: usmCheckCanvasComp }
                     }
 
                     Rectangle {
                         anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                        anchors.leftMargin: 32; anchors.rightMargin: 32
+                        anchors.leftMargin: 20; anchors.rightMargin: 20
                         height: 1; color: cDivider
                     }
 
+                    Rectangle {
+                        anchors.right: parent.right; anchors.rightMargin: 24
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 38; height: 38; radius: 19; z: 2
+                        color: rowCpHelpMa.pressed ? cBtnPressed : (appRoot.helpTopic === "cp_live" ? cAccent : cBtnBg)
+                        border.color: appRoot.helpTopic === "cp_live" ? cAccent : cBtnBorder
+                        border.width: 1
+                        Text {
+                            anchors.centerIn: parent
+                            text: "i"
+                            color: appRoot.helpTopic === "cp_live" ? "#FFFFFF" : cTextSub
+                            font.family: "HKMC_FONT_B"; font.pixelSize: 20
+                        }
+                    }
                     MouseArea {
                         id: rowCpHelpMa
-                        anchors.left: parent.left; anchors.right: rowCpMa.left
-                        anchors.top: parent.top; anchors.bottom: parent.bottom
-                        onClicked: appRoot.selectHelp("cp_live")
+                        width: 84; anchors.right: parent.right
+                        anchors.top: parent.top; anchors.bottom: parent.bottom; z: 3
+                        onClicked: { playBeep(); appRoot.selectHelp("cp_live"); }
                     }
 
                     MouseArea {
                         id: rowCpMa
-                        width: 168
-                        anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
+                        enabled: !cpWaitingAdapter || cpShimLoaded
+                        anchors.left: parent.left; anchors.right: parent.right; anchors.rightMargin: 84; anchors.top: parent.top; anchors.bottom: parent.bottom
                         onClicked: {
                             playBeep();
                             if (cpApActive) {
@@ -2490,10 +3317,7 @@ Rectangle {
                             } else {
                                 runAction(
                                     tr("Starting CarPlay Wireless (live)..."),
-                                    "/api/carplay/live-on", "", null,
-                                    cpShimLoaded
-                                        ? tr("CarPlay Wireless active LIVE (no reboot!).")
-                                        : tr("CarPlay AP started. Reboot once for AAC audio.")
+                                    "/api/carplay/live-on", ""    // the backend says if it runs already
                                 );
                             }
                         }
@@ -2502,17 +3326,20 @@ Rectangle {
 
                 // Row 2: CarPlay Autostart at boot
                 Rectangle {
+                    visible: cpInstalled
                     width: parent.width; height: 90
                     color: appRoot.helpTopic === "cp_boot" ? cRailActiveBg : ((rowBootHelpMa.pressed || rowBootMa.pressed) ? cRowPressed : "transparent")
                     Rectangle { visible: appRoot.helpTopic === "cp_boot"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
 
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
-                        anchors.left: parent.left; anchors.leftMargin: 36
-                        anchors.right: bootSwitch.left; anchors.rightMargin: 24
+                        anchors.left: bootSwitch.right; anchors.leftMargin: 20
+                        anchors.right: parent.right; anchors.rightMargin: 88
                         spacing: 0
 
                         Text {
+                            width: parent.width; elide: Text.ElideRight
+                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: fs(20)
                             text: tr("CarPlay auto-start on boot")
                             color: cTextStrong
                             font.family: "HKMC_FONT_R"
@@ -2520,10 +3347,13 @@ Rectangle {
                             height: 40; verticalAlignment: Text.AlignVCenter
                         }
                         Text {
-                            text: cpShimLoaded
+                            text: cpStartStopped ? tr("Stopped after several failed starts — switch on to try again")
+                                  : (cpWaitingAdapter && !cpShimLoaded)
+                                  ? tr("Waiting for 5 GHz USB Wi-Fi adapter — wired projection active")
+                                  : cpShimLoaded
                                   ? tr("AAC audio shim loaded — switch CarPlay & Wi-Fi/SSH without reboot")
                                   : tr("Booted without AAC shim: enable and reboot once for wireless audio")
-                            color: cpShimLoaded ? cTextSub : cWarn
+                            color: (cpShimLoaded || cpWaitingAdapter) && !cpStartStopped ? cTextSub : cWarn
                             font.family: "HKMC_FONT_R"
                             font.pixelSize: fs(21)
                             height: 32; verticalAlignment: Text.AlignVCenter
@@ -2536,37 +3366,45 @@ Rectangle {
 
                     Rectangle {
                         id: bootSwitch
-                        anchors.right: parent.right; anchors.rightMargin: 36
+                        anchors.left: parent.left; anchors.leftMargin: 28
                         anchors.verticalCenter: parent.verticalCenter
-                        width: 104; height: 50; radius: 25
+                        width: 40; height: 40; radius: 8
                         color: cpAutostart ? cAccent : cSwitchOff
-
-                        Rectangle {
-                            width: 40; height: 40; radius: 20
-                            y: 5
-                            x: cpAutostart ? 59 : 5
-                            color: "#FFFFFF"
-                            Behavior on x { NumberAnimation { duration: 150 } }
-                        }
+                        border.width: 1
+                        border.color: cpAutostart ? cAccent : cBtnBorder
+                        Loader { anchors.fill: parent; active: cpAutostart; sourceComponent: usmCheckCanvasComp }
                     }
 
                     Rectangle {
                         anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                        anchors.leftMargin: 32; anchors.rightMargin: 32
+                        anchors.leftMargin: 20; anchors.rightMargin: 20
                         height: 1; color: cDivider
                     }
 
+                    Rectangle {
+                        anchors.right: parent.right; anchors.rightMargin: 24
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 38; height: 38; radius: 19; z: 2
+                        color: rowBootHelpMa.pressed ? cBtnPressed : (appRoot.helpTopic === "cp_boot" ? cAccent : cBtnBg)
+                        border.color: appRoot.helpTopic === "cp_boot" ? cAccent : cBtnBorder
+                        border.width: 1
+                        Text {
+                            anchors.centerIn: parent
+                            text: "i"
+                            color: appRoot.helpTopic === "cp_boot" ? "#FFFFFF" : cTextSub
+                            font.family: "HKMC_FONT_B"; font.pixelSize: 20
+                        }
+                    }
                     MouseArea {
                         id: rowBootHelpMa
-                        anchors.left: parent.left; anchors.right: rowBootMa.left
-                        anchors.top: parent.top; anchors.bottom: parent.bottom
-                        onClicked: appRoot.selectHelp("cp_boot")
+                        width: 84; anchors.right: parent.right
+                        anchors.top: parent.top; anchors.bottom: parent.bottom; z: 3
+                        onClicked: { playBeep(); appRoot.selectHelp("cp_boot"); }
                     }
 
                     MouseArea {
                         id: rowBootMa
-                        width: 168
-                        anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
+                        anchors.left: parent.left; anchors.right: parent.right; anchors.rightMargin: 84; anchors.top: parent.top; anchors.bottom: parent.bottom
                         onClicked: {
                             playBeep();
                             if (cpAutostart) {
@@ -2642,7 +3480,7 @@ Rectangle {
                                 border.width: 1
                                 Text {
                                     anchors.centerIn: parent
-                                    text: modelData.label
+                                    text: appRoot.cpModeArmed === modelData.val ? tr("Tap again") : modelData.label
                                     color: parent.sel ? "#FFFFFF" : cText
                                     font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
                                     font.pixelSize: fs(22)
@@ -2657,6 +3495,16 @@ Rectangle {
                                     id: cpModeMa; anchors.fill: parent
                                     onClicked: {
                                         playBeep();
+                                        if (modelData.val !== "both" && !parent.sel && appRoot.cpModeArmed !== modelData.val) {
+                                            appRoot.cpModeArmed = modelData.val;
+                                            cpModeArmTimer.restart();
+                                            showToast(modelData.val === "aa"
+                                                      ? tr("Android Auto only: an iPhone will not start CarPlay. Tap again to save.")
+                                                      : tr("CarPlay only: an Android phone will not start Android Auto. Tap again to save."), true);
+                                            return;
+                                        }
+                                        appRoot.cpModeArmed = "";
+                                        cpModeArmTimer.stop();
                                         runAction(
                                             tr("Saving wireless mode..."),
                                             "/api/carplay/mode", "extra=" + modelData.val
@@ -2669,7 +3517,7 @@ Rectangle {
 
                     Rectangle {
                         anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                        anchors.leftMargin: 32; anchors.rightMargin: 32
+                        anchors.leftMargin: 20; anchors.rightMargin: 20
                         height: 1; color: cDivider
                     }
                 }
@@ -2677,11 +3525,18 @@ Rectangle {
                 // Row 2c: EV Routing Battery (kWh) — Apple Maps & Google Maps
                 Rectangle {
                     visible: cpInstalled && evFeatures
-                    width: parent.width; height: 126
+                    width: parent.width; height: 184
                     color: appRoot.helpTopic === "cp_ev_pack" ? cRailActiveBg : (evPackHelpMa.pressed ? cRowPressed : "transparent")
                     Rectangle { visible: appRoot.helpTopic === "cp_ev_pack"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
                     MouseArea { id: evPackHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("cp_ev_pack") }
 
+                    Text {
+                        id: evPackTitleMeasure
+                        visible: false
+                        text: evPackTitle.text
+                        font.family: "HKMC_FONT_R"
+                        font.pixelSize: 29
+                    }
                     Row {
                         anchors.top: parent.top; anchors.topMargin: 14
                         anchors.left: parent.left; anchors.leftMargin: 36
@@ -2690,6 +3545,8 @@ Rectangle {
 
                         Text {
                             id: evPackTitle
+                            width: Math.min(Math.ceil(evPackTitleMeasure.implicitWidth) + 2, 430); elide: Text.ElideRight
+                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: fs(20)
                             text: tr("EV Routing Battery (kWh)")
                             color: cTextStrong
                             font.family: "HKMC_FONT_R"
@@ -2713,28 +3570,25 @@ Rectangle {
                     }
 
                     Row {
-                        anchors.bottom: parent.bottom; anchors.bottomMargin: 14
+                        y: 62
                         anchors.left: parent.left; anchors.leftMargin: 36
                         spacing: 8
 
                         Repeater {
                             model: [
-                                { val: "auto", label: tr("Auto|ev"), w: 88 },
-                                { val: "42.0", label: "42",          w: 74 },
-                                { val: "49.0", label: "49",          w: 74 },
-                                { val: "53.0", label: "53",          w: 74 },
-                                { val: "58.0", label: "58",          w: 74 },
-                                { val: "64.0", label: "64",          w: 74 },
-                                { val: "72.6", label: "72.6",        w: 88 },
-                                { val: "77.4", label: "77.4",        w: 88 },
-                                { val: "84.0", label: "84",          w: 74 },
-                                { val: "off",  label: tr("Off|ev"),  w: 82 }
+                                { val: "auto", label: tr("Auto|ev"), w: 104 },
+                                { val: "38.3", label: "38.3",        w: 96 },
+                                { val: "42.0", label: "42",          w: 88 },
+                                { val: "49.0", label: "49",          w: 88 },
+                                { val: "53.0", label: "53",          w: 88 },
+                                { val: "58.0", label: "58",          w: 88 },
+                                { val: "64.0", label: "64",          w: 88 }
                             ]
                             delegate: Rectangle {
                                 width: modelData.w; height: 48; radius: 10
                                 property bool sel: appRoot.cpEvPack === modelData.val
-                                color: sel ? (modelData.val === "off" ? cWarn : cAccent) : (evPackMa.pressed ? cBtnPressed : cBtnBg)
-                                border.color: sel ? (modelData.val === "off" ? cWarn : cAccent) : cBtnBorder
+                                color: sel ? cAccent : (evPackMa1.pressed ? cBtnPressed : cBtnBg)
+                                border.color: sel ? cAccent : cBtnBorder
                                 border.width: 1
                                 Text {
                                     anchors.centerIn: parent
@@ -2742,13 +3596,13 @@ Rectangle {
                                     color: parent.sel ? "#FFFFFF" : cText
                                     font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
                                     font.pixelSize: fs(20)
-                                    width: parent.width - 16; height: parent.height
+                                    width: parent.width - 14; height: parent.height
                                     horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                                     fontSizeMode: Text.HorizontalFit
-                                    minimumPixelSize: 17
+                                    minimumPixelSize: 16
                                 }
                                 MouseArea {
-                                    id: evPackMa; anchors.fill: parent
+                                    id: evPackMa1; anchors.fill: parent
                                     onClicked: {
                                         playBeep();
                                         runAction(
@@ -2761,9 +3615,106 @@ Rectangle {
                         }
                     }
 
+                    Row {
+                        y: 120
+                        anchors.left: parent.left; anchors.leftMargin: 36
+                        spacing: 8
+
+                        Repeater {
+                            model: [
+                                { val: "72.6", label: "72.6", w: 104 },
+                                { val: "77.4", label: "77.4", w: 104 },
+                                { val: "84.0", label: "84",   w: 88 }
+                            ]
+                            delegate: Rectangle {
+                                width: modelData.w; height: 48; radius: 10
+                                property bool sel: appRoot.cpEvPack === modelData.val
+                                color: sel ? cAccent : (evPackMa2.pressed ? cBtnPressed : cBtnBg)
+                                border.color: sel ? cAccent : cBtnBorder
+                                border.width: 1
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: modelData.label
+                                    color: parent.sel ? "#FFFFFF" : cText
+                                    font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                    font.pixelSize: fs(20)
+                                    width: parent.width - 14; height: parent.height
+                                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                    fontSizeMode: Text.HorizontalFit
+                                    minimumPixelSize: 16
+                                }
+                                MouseArea {
+                                    id: evPackMa2; anchors.fill: parent
+                                    onClicked: {
+                                        playBeep();
+                                        runAction(
+                                            tr("Saving EV routing profile..."),
+                                            "/api/carplay/ev", "extra=pack:" + modelData.val
+                                        );
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            property bool isCustom: !appRoot.isPresetEvPack(appRoot.cpEvPack) && appRoot.cpEvPack.length > 0
+                            width: 196; height: 48; radius: 10
+                            color: isCustom ? cAccent : (evPackCustMa.pressed ? cBtnPressed : cBtnBg)
+                            border.color: isCustom ? cAccent : cBtnBorder
+                            border.width: 1
+                            Text {
+                                anchors.centerIn: parent
+                                text: parent.isCustom ? (appRoot.cpEvPack + " kWh") : tr("Custom...")
+                                color: parent.isCustom ? "#FFFFFF" : cText
+                                font.family: parent.isCustom ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                font.pixelSize: fs(20)
+                                width: parent.width - 14; height: parent.height
+                                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                fontSizeMode: Text.HorizontalFit
+                                minimumPixelSize: 16
+                            }
+                            MouseArea {
+                                id: evPackCustMa; anchors.fill: parent
+                                onClicked: {
+                                    playBeep();
+                                    appRoot.openCustomEvPackKeyboard();
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            property bool sel: appRoot.cpEvPack === "off"
+                            width: 104; height: 48; radius: 10
+                            color: sel ? cWarn : (evPackOffMa.pressed ? cBtnPressed : cBtnBg)
+                            border.color: sel ? cWarn : cBtnBorder
+                            border.width: 1
+                            Text {
+                                anchors.centerIn: parent
+                                text: tr("Off|ev")
+                                color: parent.sel ? "#FFFFFF" : cText
+                                font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                font.pixelSize: fs(20)
+                                width: parent.width - 14; height: parent.height
+                                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                fontSizeMode: Text.HorizontalFit
+                                minimumPixelSize: 16
+                            }
+                            MouseArea {
+                                id: evPackOffMa; anchors.fill: parent
+                                onClicked: {
+                                    playBeep();
+                                    runAction(
+                                        tr("Saving EV routing profile..."),
+                                        "/api/carplay/ev", "extra=pack:off"
+                                    );
+                                }
+                            }
+                        }
+                    }
+
                     Rectangle {
                         anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                        anchors.leftMargin: 32; anchors.rightMargin: 32
+                        anchors.leftMargin: 20; anchors.rightMargin: 20
                         height: 1; color: cDivider
                     }
                 }
@@ -2783,6 +3734,8 @@ Rectangle {
                         spacing: 4
 
                         Text {
+                            width: parent.width; elide: Text.ElideRight
+                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: fs(20)
                             text: tr("EV Charging Plugs")
                             color: cTextStrong
                             font.family: "HKMC_FONT_R"
@@ -2848,7 +3801,7 @@ Rectangle {
 
                     Rectangle {
                         anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                        anchors.leftMargin: 32; anchors.rightMargin: 32
+                        anchors.leftMargin: 20; anchors.rightMargin: 20
                         height: 1; color: cDivider
                     }
                 }
@@ -2943,7 +3896,7 @@ Rectangle {
 
                     Rectangle {
                         anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                        anchors.leftMargin: 32; anchors.rightMargin: 32
+                        anchors.leftMargin: 20; anchors.rightMargin: 20
                         height: 1; color: cDivider
                     }
                 }
@@ -3045,7 +3998,99 @@ Rectangle {
 
                     Rectangle {
                         anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                        anchors.leftMargin: 32; anchors.rightMargin: 32
+                        anchors.leftMargin: 20; anchors.rightMargin: 20
+                        height: 1; color: cDivider
+                    }
+                }
+
+                // Row 2e3: the car's FM radio in CarPlay's Radio app (only the Apps and Ultra styles have it)
+                Rectangle {
+                    visible: cpInstalled && cpUltraMode !== "off" && cpUltraStyle !== "classic" && cpRadioReady
+                    width: parent.width; height: 90
+                    color: appRoot.helpTopic === "cp_radio" ? cRailActiveBg : (cpRadioHelpMa.pressed ? cRowPressed : "transparent")
+                    Rectangle { visible: appRoot.helpTopic === "cp_radio"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                    MouseArea { id: cpRadioHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("cp_radio") }
+
+                    Column {
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.left: parent.left; anchors.leftMargin: 36
+                        anchors.right: cpRadioSegRow.left; anchors.rightMargin: 16
+                        spacing: 0
+
+                        Text {
+                            text: tr("CarPlay Radio (FM)")
+                            color: cTextStrong
+                            font.family: "HKMC_FONT_R"
+                            font.pixelSize: 30
+                            height: 40; verticalAlignment: Text.AlignVCenter
+                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 17
+                            elide: Text.ElideRight; width: parent.width
+                        }
+                        Text {
+                            text: cpRadioMode === "all"
+                                  ? tr("Full — a tap on a station starts it")
+                                  : (cpRadioMode === "read"
+                                     ? tr("Read-only — stations and what is playing")
+                                     : tr("Disabled — no car radio in CarPlay"))
+                            color: cpRadioMode !== "off" ? cAccent : cTextSub
+                            font.family: "HKMC_FONT_R"
+                            font.pixelSize: fs(20)
+                            height: 32; verticalAlignment: Text.AlignVCenter
+                            fontSizeMode: Text.HorizontalFit
+                            minimumPixelSize: 17
+                            elide: Text.ElideRight
+                            width: parent.width
+                        }
+                    }
+
+                    Row {
+                        id: cpRadioSegRow
+                        anchors.right: parent.right; anchors.rightMargin: 32
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 8
+
+                        Repeater {
+                            model: [
+                                { val: "off",  label: tr("Off|ev"),   w: 84 },
+                                { val: "read", label: tr("View"),     w: 96 },
+                                { val: "all",  label: tr("Full"),     w: 96 }
+                            ]
+                            delegate: Rectangle {
+                                width: modelData.w; height: 52; radius: 12
+                                property bool sel: appRoot.cpRadioMode === modelData.val
+                                color: sel ? (modelData.val === "off" ? cSwitchOff : cAccent) : (cpRadioMa.pressed ? cBtnPressed : cBtnBg)
+                                border.color: sel ? (modelData.val === "off" ? cBtnBorder : cAccent) : cBtnBorder
+                                border.width: 1
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: modelData.label
+                                    color: parent.sel ? "#FFFFFF" : cText
+                                    font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                    font.pixelSize: fs(20)
+                                    width: parent.width - 16
+                                    height: parent.height
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                    fontSizeMode: Text.HorizontalFit
+                                    minimumPixelSize: 17
+                                }
+                                MouseArea {
+                                    id: cpRadioMa; anchors.fill: parent
+                                    onClicked: {
+                                        playBeep();
+                                        runAction(
+                                            tr("Updating CarPlay radio..."),
+                                            "/api/carplay/radio", "extra=" + modelData.val
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                        anchors.leftMargin: 20; anchors.rightMargin: 20
                         height: 1; color: cDivider
                     }
                 }
@@ -3139,7 +4184,7 @@ Rectangle {
 
                     Rectangle {
                         anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                        anchors.leftMargin: 32; anchors.rightMargin: 32
+                        anchors.leftMargin: 20; anchors.rightMargin: 20
                         height: 1; color: cDivider
                     }
                 }
@@ -3228,8 +4273,452 @@ Rectangle {
 
                     Rectangle {
                         anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                        anchors.leftMargin: 32; anchors.rightMargin: 32
+                        anchors.leftMargin: 20; anchors.rightMargin: 20
                         height: 1; color: cDivider
+                    }
+                }
+
+                // Row 2g2: Projection Day / Night Mode (#166)
+                Rectangle {
+                    visible: cpInstalled
+                    width: parent.width; height: 126
+                    color: appRoot.helpTopic === "cp_theme" ? cRailActiveBg : (cpThemeHelpMa.pressed ? cRowPressed : "transparent")
+                    Rectangle { visible: appRoot.helpTopic === "cp_theme"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                    MouseArea { id: cpThemeHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("cp_theme") }
+
+                    Row {
+                        anchors.top: parent.top; anchors.topMargin: 14
+                        anchors.left: parent.left; anchors.leftMargin: 36
+                        anchors.right: parent.right; anchors.rightMargin: 32
+                        spacing: 14
+
+                        Text {
+                            id: cpThemeTitle
+                            text: tr("Day / Night Mode")
+                            color: cTextStrong
+                            font.family: "HKMC_FONT_R"
+                            font.pixelSize: 29
+                        }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width - cpThemeTitle.width - 14
+                            text: cpThemeMode === "sensor"
+                                  ? tr("Light Sensor - follows headlights & tunnels (live)")
+                                  : cpThemeMode === "either"
+                                  ? tr("Dark if Either - dark when car UI is dark or in a tunnel (live)")
+                                  : cpThemeMode === "dark"
+                                  ? tr("Dark - always dark mode (live)")
+                                  : cpThemeMode === "light"
+                                  ? tr("Light - always light mode (live)")
+                                  : tr("Hyundai UI - follows car White/Black theme (live)")
+                            color: cpThemeMode !== "vehicle" ? cAccent : cTextSub
+                            font.family: "HKMC_FONT_R"
+                            font.pixelSize: fs(19)
+                            fontSizeMode: Text.HorizontalFit
+                            minimumPixelSize: 16
+                            elide: Text.ElideRight
+                        }
+                    }
+
+                    Row {
+                        anchors.bottom: parent.bottom; anchors.bottomMargin: 14
+                        anchors.left: parent.left; anchors.leftMargin: 36
+                        spacing: 10
+
+                        Repeater {
+                            model: [
+                                { val: "vehicle", label: tr("Hyundai UI"),     w: 168 },
+                                { val: "sensor",  label: tr("Light Sensor"),   w: 174 },
+                                { val: "either",  label: tr("Dark if Either"), w: 196 },
+                                { val: "dark",    label: tr("Dark"),           w: 120 },
+                                { val: "light",   label: tr("Light"),          w: 120 }
+                            ]
+                            delegate: Rectangle {
+                                width: modelData.w; height: 48; radius: 10
+                                property bool sel: appRoot.cpThemeMode === modelData.val
+                                color: sel ? cAccent : (cpThemeMa.pressed ? cBtnPressed : cBtnBg)
+                                border.color: sel ? cAccent : cBtnBorder
+                                border.width: 1
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: modelData.label
+                                    color: parent.sel ? "#FFFFFF" : cText
+                                    font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                    font.pixelSize: fs(20)
+                                    width: parent.width - 14; height: parent.height
+                                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: 16
+                                }
+                                MouseArea {
+                                    id: cpThemeMa; anchors.fill: parent
+                                    onClicked: {
+                                        playBeep();
+                                        runAction(
+                                            tr("Updating Day / Night mode..."),
+                                            "/api/carplay/theme", "extra=" + modelData.val
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                        anchors.leftMargin: 20; anchors.rightMargin: 20
+                        height: 1; color: cDivider
+                    }
+                }
+
+                // Row 2g3: the hotspot of addioCable (addioCable#34)
+                Rectangle {
+                    visible: cpInstalled && cpHotspotMode !== ""
+                    width: parent.width; height: 126
+                    color: appRoot.helpTopic === "cp_hotspot" ? cRailActiveBg : (cpHotspotHelpMa.pressed ? cRowPressed : "transparent")
+                    Rectangle { visible: appRoot.helpTopic === "cp_hotspot"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                    MouseArea { id: cpHotspotHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("cp_hotspot") }
+
+                    Row {
+                        anchors.top: parent.top; anchors.topMargin: 14
+                        anchors.left: parent.left; anchors.leftMargin: 36
+                        anchors.right: parent.right; anchors.rightMargin: 32
+                        spacing: 14
+
+                        Text {
+                            id: cpHotspotTitle
+                            text: tr("Car Hotspot Wi-Fi")
+                            color: cTextStrong
+                            font.family: "HKMC_FONT_R"
+                            font.pixelSize: 29
+                        }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width - cpHotspotTitle.width - 14
+                            text: cpHotspotMode === "80"
+                                  ? tr("5 GHz, %1 MHz - set with a USB marker", cpHotspotMode)
+                                  : cpHotspotMode === "20"
+                                  ? tr("5 GHz, narrow 20 MHz channel")
+                                  : cpHotspotMode === "40"
+                                  ? tr("5 GHz, 40 MHz channel - only as a test")
+                                  : cpHotspotMode === "24"
+                                  ? tr("2.4 GHz - only as a test")
+                                  : tr("5 GHz - recommended")
+                            color: cpHotspotMode !== "auto" ? cAccent : cTextSub
+                            font.family: "HKMC_FONT_R"
+                            font.pixelSize: fs(19)
+                            fontSizeMode: Text.HorizontalFit
+                            minimumPixelSize: 16
+                            elide: Text.ElideRight
+                        }
+                    }
+
+                    Row {
+                        anchors.bottom: parent.bottom; anchors.bottomMargin: 14
+                        anchors.left: parent.left; anchors.leftMargin: 36
+                        spacing: 10
+
+                        Repeater {
+                            model: [
+                                { val: "auto", label: tr("Automatic"),     w: 190 },
+                                { val: "20",   label: tr("5 GHz, narrow"), w: 230 },
+                                { val: "40",   label: tr("5 GHz, 40 MHz"), w: 210 },
+                                { val: "24",   label: tr("2.4 GHz"),       w: 160 }
+                            ]
+                            delegate: Rectangle {
+                                width: modelData.w; height: 48; radius: 10
+                                property bool sel: appRoot.cpHotspotMode === modelData.val
+                                color: sel ? cAccent : (cpHotspotMa.pressed ? cBtnPressed : cBtnBg)
+                                border.color: sel ? cAccent : cBtnBorder
+                                border.width: 1
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: modelData.label
+                                    color: parent.sel ? "#FFFFFF" : cText
+                                    font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                    font.pixelSize: fs(20)
+                                    width: parent.width - 14; height: parent.height
+                                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: 16
+                                }
+                                MouseArea {
+                                    id: cpHotspotMa; anchors.fill: parent
+                                    onClicked: {
+                                        playBeep();
+                                        if (sel) return;
+                                        runRebootAction(
+                                            tr("Car Hotspot Wi-Fi"), tr("Changing the car's hotspot..."),
+                                            "/api/carplay/hotspot", "extra=" + modelData.val,
+                                            /^(auto|20|40|24)$/.test(cpHotspotMode) ? "extra=" + cpHotspotMode : ""
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                        anchors.leftMargin: 20; anchors.rightMargin: 20
+                        height: 1; color: cDivider
+                    }
+                }
+
+                // Row 2g4: how large CarPlay draws; one row for normal CarPlay, one for the full-screen Ultra style
+                Repeater {
+                    model: ["classic", "ultra"]
+                    delegate: Rectangle {
+                        id: cpScaleRow
+                        property string what: modelData       // the key in addioCable: classic or ultra
+                        property bool ultra: what === "ultra"
+                        property string mode: ultra ? cpScaleUltra : cpScale
+                        property string topic: ultra ? "cp_scale_ultra" : "cp_scale"
+                        visible: cpInstalled && mode !== "" && (!ultra || (cpUltraMode !== "off" && cpUltraStyle === "ultra"))
+                        width: parent.width; height: 126
+                        color: appRoot.helpTopic === topic ? cRailActiveBg : (cpScaleHelpMa.pressed ? cRowPressed : "transparent")
+                        Rectangle { visible: appRoot.helpTopic === cpScaleRow.topic; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                        MouseArea { id: cpScaleHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp(cpScaleRow.topic) }
+
+                        Row {
+                            anchors.top: parent.top; anchors.topMargin: 14
+                            anchors.left: parent.left; anchors.leftMargin: 36
+                            anchors.right: parent.right; anchors.rightMargin: 32
+                            spacing: 14
+
+                            Text {
+                                id: cpScaleTitle
+                                text: cpScaleRow.ultra ? tr("CarPlay Ultra Display Scale") : tr("CarPlay Display Scale")
+                                color: cTextStrong
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: 29
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: parent.width - cpScaleTitle.width - 14
+                                text: cpScaleDesc(cpScaleRow.mode)
+                                color: cpScaleRow.mode !== "default" ? cAccent : cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(19)
+                                fontSizeMode: Text.HorizontalFit
+                                minimumPixelSize: 16
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        Row {
+                            anchors.bottom: parent.bottom; anchors.bottomMargin: 14
+                            anchors.left: parent.left; anchors.leftMargin: 36
+                            spacing: 10
+
+                            Repeater {
+                                model: [
+                                    { val: "small",   label: tr("Small"),   w: 160 },
+                                    { val: "default", label: tr("Default"), w: 190 },
+                                    { val: "medium",  label: tr("Medium"),  w: 160 },
+                                    { val: "large",   label: tr("Large"),   w: 160 }
+                                ]
+                                delegate: Rectangle {
+                                    width: modelData.w; height: 48; radius: 10
+                                    property bool sel: cpScaleRow.mode === modelData.val
+                                    color: sel ? cAccent : (cpScaleMa.pressed ? cBtnPressed : cBtnBg)
+                                    border.color: sel ? cAccent : cBtnBorder
+                                    border.width: 1
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: modelData.label
+                                        color: parent.sel ? "#FFFFFF" : cText
+                                        font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                        font.pixelSize: fs(20)
+                                        width: parent.width - 14; height: parent.height
+                                        horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                        fontSizeMode: Text.HorizontalFit; minimumPixelSize: 16
+                                    }
+                                    MouseArea {
+                                        id: cpScaleMa; anchors.fill: parent
+                                        onClicked: {
+                                            playBeep();
+                                            if (sel) return;
+                                            runAction(
+                                                tr("Changing the display scale..."),
+                                                "/api/carplay/scale", "extra=" + cpScaleRow.what + "=" + modelData.val
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                            anchors.leftMargin: 32; anchors.rightMargin: 32
+                            height: 1; color: cDivider
+                        }
+                    }
+                }
+
+                // Row 2h: Android Auto Display Scale (DPI) (#148)
+                Rectangle {
+                    visible: cpInstalled
+                    width: parent.width; height: 126
+                    color: appRoot.helpTopic === "aa_dpi" ? cRailActiveBg : (aaDpiHelpMa.pressed ? cRowPressed : "transparent")
+                    Rectangle { visible: appRoot.helpTopic === "aa_dpi"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                    MouseArea { id: aaDpiHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("aa_dpi") }
+
+                    Row {
+                        anchors.top: parent.top; anchors.topMargin: 14
+                        anchors.left: parent.left; anchors.leftMargin: 36
+                        anchors.right: parent.right; anchors.rightMargin: 32
+                        spacing: 14
+
+                        Text {
+                            id: aaDpiTitle
+                            text: tr("Android Auto Display Scale (DPI)")
+                            color: cTextStrong
+                            font.family: "HKMC_FONT_R"
+                            font.pixelSize: 29
+                        }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width - aaDpiTitle.width - 14
+                            text: aaDpiDesc(aaDpi)
+                            color: aaDpi !== 0 ? cAccent : cTextSub
+                            font.family: "HKMC_FONT_R"
+                            font.pixelSize: fs(19)
+                            fontSizeMode: Text.HorizontalFit
+                            minimumPixelSize: 16
+                            elide: Text.ElideRight
+                        }
+                    }
+
+                    Row {
+                        anchors.bottom: parent.bottom; anchors.bottomMargin: 14
+                        anchors.left: parent.left; anchors.leftMargin: 36
+                        spacing: 10
+
+                        Repeater {
+                            model: [
+                                { val: 0,   label: tr("Stock"), w: 158 },
+                                { val: 140, label: "140",       w: 132 },
+                                { val: 160, label: "160",       w: 132 },
+                                { val: 180, label: "180",       w: 132 },
+                                { val: 200, label: "200",       w: 132 },
+                                { val: 280, label: "280",       w: 132 }
+                            ]
+                            delegate: Rectangle {
+                                width: modelData.w; height: 48; radius: 10
+                                property bool sel: appRoot.aaDpi === modelData.val
+                                color: sel ? cAccent : (aaDpiMa.pressed ? cBtnPressed : cBtnBg)
+                                border.color: sel ? cAccent : cBtnBorder
+                                border.width: 1
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: modelData.label
+                                    color: parent.sel ? "#FFFFFF" : cText
+                                    font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                    font.pixelSize: fs(21)
+                                    width: parent.width - 16; height: parent.height
+                                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: 17
+                                }
+                                MouseArea {
+                                    id: aaDpiMa; anchors.fill: parent
+                                    onClicked: {
+                                        playBeep();
+                                        runAction(tr("Updating Android Auto scale..."), "/api/carplay/aa-dpi", "extra=" + modelData.val);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                        anchors.leftMargin: 20; anchors.rightMargin: 20
+                        height: 1; color: cDivider
+                    }
+                }
+                // Row 2i: Official parked apps in Android Auto (addioCable #199)
+                Rectangle {
+                    visible: cpInstalled
+                    width: parent.width; height: 96
+                    color: appRoot.helpTopic === "aa_dhu" ? cRailActiveBg : ((rowAaDhuHelpMa.pressed || rowAaDhuMa.pressed) ? cRowPressed : "transparent")
+                    Rectangle { visible: appRoot.helpTopic === "aa_dhu"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+
+                    Column {
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.left: aaDhuSwitch.right; anchors.leftMargin: 20
+                        anchors.right: parent.right; anchors.rightMargin: 88
+                        spacing: 0
+
+                        Text {
+                            text: tr("Parked apps (Android Auto)")
+                            color: cTextStrong
+                            font.family: "HKMC_FONT_R"
+                            font.pixelSize: 29
+                            height: 40; verticalAlignment: Text.AlignVCenter
+                            fontSizeMode: Text.HorizontalFit
+                            minimumPixelSize: 22
+                            width: parent.width
+                        }
+                        Text {
+                            text: aaDhu
+                                  ? tr("Enabled — official apps such as YouTube, only while parked")
+                                  : tr("Disabled — Android Auto sees the car's own name")
+                            color: aaDhu ? cAccent : cTextSub
+                            font.family: "HKMC_FONT_R"
+                            font.pixelSize: fs(20)
+                            height: 32; verticalAlignment: Text.AlignVCenter
+                            fontSizeMode: Text.HorizontalFit
+                            minimumPixelSize: 17
+                            elide: Text.ElideRight
+                            width: parent.width
+                        }
+                    }
+
+                    Rectangle {
+                        id: aaDhuSwitch
+                        anchors.left: parent.left; anchors.leftMargin: 28
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 40; height: 40; radius: 8
+                        color: aaDhu ? cAccent : cSwitchOff
+                        border.width: 1
+                        border.color: aaDhu ? cAccent : cBtnBorder
+                        Loader { anchors.fill: parent; active: aaDhu; sourceComponent: usmCheckCanvasComp }
+                    }
+
+                    Rectangle {
+                        anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                        anchors.leftMargin: 20; anchors.rightMargin: 20
+                        height: 1; color: cDivider
+                    }
+
+                    Rectangle {
+                        anchors.right: parent.right; anchors.rightMargin: 24
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 38; height: 38; radius: 19; z: 2
+                        color: rowAaDhuHelpMa.pressed ? cBtnPressed : (appRoot.helpTopic === "aa_dhu" ? cAccent : cBtnBg)
+                        border.color: appRoot.helpTopic === "aa_dhu" ? cAccent : cBtnBorder
+                        border.width: 1
+                        Text {
+                            anchors.centerIn: parent
+                            text: "i"
+                            color: appRoot.helpTopic === "aa_dhu" ? "#FFFFFF" : cTextSub
+                            font.family: "HKMC_FONT_B"; font.pixelSize: 20
+                        }
+                    }
+                    MouseArea {
+                        id: rowAaDhuHelpMa
+                        width: 84; anchors.right: parent.right
+                        anchors.top: parent.top; anchors.bottom: parent.bottom; z: 3
+                        onClicked: { playBeep(); appRoot.selectHelp("aa_dhu"); }
+                    }
+
+                    MouseArea {
+                        id: rowAaDhuMa
+                        anchors.left: parent.left; anchors.right: parent.right; anchors.rightMargin: 84; anchors.top: parent.top; anchors.bottom: parent.bottom
+                        onClicked: {
+                            playBeep();
+                            runAction(tr("Updating Android Auto setting..."), "/api/carplay/aa-dhu", "extra=" + (aaDhu ? "off" : "on"));
+                        }
                     }
                 }
                 // Row 3: Auto-Confirm Safety Disclaimer on boot
@@ -3240,11 +4729,13 @@ Rectangle {
 
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
-                        anchors.left: parent.left; anchors.leftMargin: 36
-                        anchors.right: confSwitch.left; anchors.rightMargin: 24
+                        anchors.left: confSwitch.right; anchors.leftMargin: 20
+                        anchors.right: parent.right; anchors.rightMargin: 88
                         spacing: 0
 
                         Text {
+                            width: parent.width; elide: Text.ElideRight
+                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: fs(20)
                             text: tr("Auto-confirm safety disclaimer")
                             color: cTextStrong
                             font.family: "HKMC_FONT_R"
@@ -3268,37 +4759,45 @@ Rectangle {
 
                     Rectangle {
                         id: confSwitch
-                        anchors.right: parent.right; anchors.rightMargin: 36
+                        anchors.left: parent.left; anchors.leftMargin: 28
                         anchors.verticalCenter: parent.verticalCenter
-                        width: 104; height: 50; radius: 25
+                        width: 40; height: 40; radius: 8
                         color: confirmSkipEnabled ? cAccent : cSwitchOff
-
-                        Rectangle {
-                            width: 40; height: 40; radius: 20
-                            y: 5
-                            x: confirmSkipEnabled ? 59 : 5
-                            color: "#FFFFFF"
-                            Behavior on x { NumberAnimation { duration: 150 } }
-                        }
+                        border.width: 1
+                        border.color: confirmSkipEnabled ? cAccent : cBtnBorder
+                        Loader { anchors.fill: parent; active: confirmSkipEnabled; sourceComponent: usmCheckCanvasComp }
                     }
 
                     Rectangle {
                         anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                        anchors.leftMargin: 32; anchors.rightMargin: 32
+                        anchors.leftMargin: 20; anchors.rightMargin: 20
                         height: 1; color: cDivider
                     }
 
+                    Rectangle {
+                        anchors.right: parent.right; anchors.rightMargin: 24
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 38; height: 38; radius: 19; z: 2
+                        color: rowConfHelpMa.pressed ? cBtnPressed : (appRoot.helpTopic === "skip_confirm" ? cAccent : cBtnBg)
+                        border.color: appRoot.helpTopic === "skip_confirm" ? cAccent : cBtnBorder
+                        border.width: 1
+                        Text {
+                            anchors.centerIn: parent
+                            text: "i"
+                            color: appRoot.helpTopic === "skip_confirm" ? "#FFFFFF" : cTextSub
+                            font.family: "HKMC_FONT_B"; font.pixelSize: 20
+                        }
+                    }
                     MouseArea {
                         id: rowConfHelpMa
-                        anchors.left: parent.left; anchors.right: rowConfMa.left
-                        anchors.top: parent.top; anchors.bottom: parent.bottom
-                        onClicked: appRoot.selectHelp("skip_confirm")
+                        width: 84; anchors.right: parent.right
+                        anchors.top: parent.top; anchors.bottom: parent.bottom; z: 3
+                        onClicked: { playBeep(); appRoot.selectHelp("skip_confirm"); }
                     }
 
                     MouseArea {
                         id: rowConfMa
-                        width: 168
-                        anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
+                        anchors.left: parent.left; anchors.right: parent.right; anchors.rightMargin: 84; anchors.top: parent.top; anchors.bottom: parent.bottom
                         onClicked: {
                             playBeep();
                             if (confirmSkipEnabled) {
@@ -3326,11 +4825,13 @@ Rectangle {
 
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
-                        anchors.left: parent.left; anchors.leftMargin: 36
-                        anchors.right: apOpenSwitch.left; anchors.rightMargin: 24
+                        anchors.left: apOpenSwitch.right; anchors.leftMargin: 20
+                        anchors.right: parent.right; anchors.rightMargin: 88
                         spacing: 0
 
                         Text {
+                            width: parent.width; elide: Text.ElideRight
+                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: fs(20)
                             text: tr("Auto-open CarPlay / Android Auto")
                             color: cTextStrong
                             font.family: "HKMC_FONT_R"
@@ -3354,37 +4855,45 @@ Rectangle {
 
                     Rectangle {
                         id: apOpenSwitch
-                        anchors.right: parent.right; anchors.rightMargin: 36
+                        anchors.left: parent.left; anchors.leftMargin: 28
                         anchors.verticalCenter: parent.verticalCenter
-                        width: 104; height: 50; radius: 25
+                        width: 40; height: 40; radius: 8
                         color: autoProjEnabled ? cAccent : cSwitchOff
-
-                        Rectangle {
-                            width: 40; height: 40; radius: 20
-                            y: 5
-                            x: autoProjEnabled ? 59 : 5
-                            color: "#FFFFFF"
-                            Behavior on x { NumberAnimation { duration: 150 } }
-                        }
+                        border.width: 1
+                        border.color: autoProjEnabled ? cAccent : cBtnBorder
+                        Loader { anchors.fill: parent; active: autoProjEnabled; sourceComponent: usmCheckCanvasComp }
                     }
 
                     Rectangle {
                         anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                        anchors.leftMargin: 32; anchors.rightMargin: 32
+                        anchors.leftMargin: 20; anchors.rightMargin: 20
                         height: 1; color: cDivider
                     }
 
+                    Rectangle {
+                        anchors.right: parent.right; anchors.rightMargin: 24
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 38; height: 38; radius: 19; z: 2
+                        color: rowApOpenHelpMa.pressed ? cBtnPressed : (appRoot.helpTopic === "auto_proj" ? cAccent : cBtnBg)
+                        border.color: appRoot.helpTopic === "auto_proj" ? cAccent : cBtnBorder
+                        border.width: 1
+                        Text {
+                            anchors.centerIn: parent
+                            text: "i"
+                            color: appRoot.helpTopic === "auto_proj" ? "#FFFFFF" : cTextSub
+                            font.family: "HKMC_FONT_B"; font.pixelSize: 20
+                        }
+                    }
                     MouseArea {
                         id: rowApOpenHelpMa
-                        anchors.left: parent.left; anchors.right: rowApOpenMa.left
-                        anchors.top: parent.top; anchors.bottom: parent.bottom
-                        onClicked: appRoot.selectHelp("auto_proj")
+                        width: 84; anchors.right: parent.right
+                        anchors.top: parent.top; anchors.bottom: parent.bottom; z: 3
+                        onClicked: { playBeep(); appRoot.selectHelp("auto_proj"); }
                     }
 
                     MouseArea {
                         id: rowApOpenMa
-                        width: 168
-                        anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
+                        anchors.left: parent.left; anchors.right: parent.right; anchors.rightMargin: 84; anchors.top: parent.top; anchors.bottom: parent.bottom
                         onClicked: {
                             playBeep();
                             if (autoProjEnabled) {
@@ -3404,6 +4913,342 @@ Rectangle {
                     }
                 }
 
+                // Row 3a2: Dual Navigation (Built-in + CarPlay / AA) (#146)
+                Rectangle {
+                    visible: cpInstalled
+                    width: parent.width; height: 96
+                    color: appRoot.helpTopic === "dual_nav" ? cRailActiveBg : ((rowDualNavHelpMa.pressed || rowDualNavMa.pressed) ? cRowPressed : "transparent")
+                    Rectangle { visible: appRoot.helpTopic === "dual_nav"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+
+                    Column {
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.left: dualNavSwitch.right; anchors.leftMargin: 20
+                        anchors.right: parent.right; anchors.rightMargin: 88
+                        spacing: 0
+
+                        Text {
+                            text: tr("Dual Navigation (Built-in + CarPlay / AA)")
+                            color: cTextStrong
+                            font.family: "HKMC_FONT_R"
+                            font.pixelSize: 29
+                            height: 40; verticalAlignment: Text.AlignVCenter
+                            fontSizeMode: Text.HorizontalFit
+                            minimumPixelSize: 22
+                            width: parent.width
+                        }
+                        Text {
+                            text: dualNavEnabled
+                                  ? tr("Enabled — built-in navigation and phone maps run together")
+                                  : tr("Disabled — starting one navigation cancels the other")
+                            color: dualNavEnabled ? cAccent : cTextSub
+                            font.family: "HKMC_FONT_R"
+                            font.pixelSize: fs(20)
+                            height: 32; verticalAlignment: Text.AlignVCenter
+                            fontSizeMode: Text.HorizontalFit
+                            minimumPixelSize: 17
+                            elide: Text.ElideRight
+                            width: parent.width
+                        }
+                    }
+
+                    Rectangle {
+                        id: dualNavSwitch
+                        anchors.left: parent.left; anchors.leftMargin: 28
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 40; height: 40; radius: 8
+                        color: dualNavEnabled ? cAccent : cSwitchOff
+                        border.width: 1
+                        border.color: dualNavEnabled ? cAccent : cBtnBorder
+                        Loader { anchors.fill: parent; active: dualNavEnabled; sourceComponent: usmCheckCanvasComp }
+                    }
+
+                    Rectangle {
+                        anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                        anchors.leftMargin: 20; anchors.rightMargin: 20
+                        height: 1; color: cDivider
+                    }
+
+                    Rectangle {
+                        anchors.right: parent.right; anchors.rightMargin: 24
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 38; height: 38; radius: 19; z: 2
+                        color: rowDualNavHelpMa.pressed ? cBtnPressed : (appRoot.helpTopic === "dual_nav" ? cAccent : cBtnBg)
+                        border.color: appRoot.helpTopic === "dual_nav" ? cAccent : cBtnBorder
+                        border.width: 1
+                        Text {
+                            anchors.centerIn: parent
+                            text: "i"
+                            color: appRoot.helpTopic === "dual_nav" ? "#FFFFFF" : cTextSub
+                            font.family: "HKMC_FONT_B"; font.pixelSize: 20
+                        }
+                    }
+                    MouseArea {
+                        id: rowDualNavHelpMa
+                        width: 84; anchors.right: parent.right
+                        anchors.top: parent.top; anchors.bottom: parent.bottom; z: 3
+                        onClicked: { playBeep(); appRoot.selectHelp("dual_nav"); }
+                    }
+
+                    MouseArea {
+                        id: rowDualNavMa
+                        anchors.left: parent.left; anchors.right: parent.right; anchors.rightMargin: 84; anchors.top: parent.top; anchors.bottom: parent.bottom
+                        onClicked: {
+                            playBeep();
+                            runAction(tr("Updating navigation setting..."), "/api/dual_nav", "extra=" + (dualNavEnabled ? "off" : "on"));
+                        }
+                    }
+                }
+
+                // Row 3a4: Pause the phone while the car is muted (#58)
+                Rectangle {
+                    visible: cpInstalled
+                    width: parent.width; height: 96
+                    color: appRoot.helpTopic === "mute_pause" ? cRailActiveBg : ((rowMutePauseHelpMa.pressed || rowMutePauseMa.pressed) ? cRowPressed : "transparent")
+                    Rectangle { visible: appRoot.helpTopic === "mute_pause"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+
+                    Column {
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.left: mutePauseSwitch.right; anchors.leftMargin: 20
+                        anchors.right: parent.right; anchors.rightMargin: 88
+                        spacing: 0
+
+                        Text {
+                            text: tr("Pause music while muted (CarPlay)")
+                            color: cTextStrong
+                            font.family: "HKMC_FONT_R"
+                            font.pixelSize: 29
+                            height: 40; verticalAlignment: Text.AlignVCenter
+                            fontSizeMode: Text.HorizontalFit
+                            minimumPixelSize: 22
+                            width: parent.width
+                        }
+                        Text {
+                            text: mutePause
+                                  ? tr("Enabled — the mute button pauses the phone, unmuting goes on")
+                                  : tr("Disabled — the phone plays on without sound")
+                            color: mutePause ? cAccent : cTextSub
+                            font.family: "HKMC_FONT_R"
+                            font.pixelSize: fs(20)
+                            height: 32; verticalAlignment: Text.AlignVCenter
+                            fontSizeMode: Text.HorizontalFit
+                            minimumPixelSize: 17
+                            elide: Text.ElideRight
+                            width: parent.width
+                        }
+                    }
+
+                    Rectangle {
+                        id: mutePauseSwitch
+                        anchors.left: parent.left; anchors.leftMargin: 28
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 40; height: 40; radius: 8
+                        color: mutePause ? cAccent : cSwitchOff
+                        border.width: 1
+                        border.color: mutePause ? cAccent : cBtnBorder
+                        Loader { anchors.fill: parent; active: mutePause; sourceComponent: usmCheckCanvasComp }
+                    }
+
+                    Rectangle {
+                        anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                        anchors.leftMargin: 20; anchors.rightMargin: 20
+                        height: 1; color: cDivider
+                    }
+
+                    Rectangle {
+                        anchors.right: parent.right; anchors.rightMargin: 24
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 38; height: 38; radius: 19; z: 2
+                        color: rowMutePauseHelpMa.pressed ? cBtnPressed : (appRoot.helpTopic === "mute_pause" ? cAccent : cBtnBg)
+                        border.color: appRoot.helpTopic === "mute_pause" ? cAccent : cBtnBorder
+                        border.width: 1
+                        Text {
+                            anchors.centerIn: parent
+                            text: "i"
+                            color: appRoot.helpTopic === "mute_pause" ? "#FFFFFF" : cTextSub
+                            font.family: "HKMC_FONT_B"; font.pixelSize: 20
+                        }
+                    }
+                    MouseArea {
+                        id: rowMutePauseHelpMa
+                        width: 84; anchors.right: parent.right
+                        anchors.top: parent.top; anchors.bottom: parent.bottom; z: 3
+                        onClicked: { playBeep(); appRoot.selectHelp("mute_pause"); }
+                    }
+
+                    MouseArea {
+                        id: rowMutePauseMa
+                        anchors.left: parent.left; anchors.right: parent.right; anchors.rightMargin: 84; anchors.top: parent.top; anchors.bottom: parent.bottom
+                        onClicked: {
+                            playBeep();
+                            runAction(tr("Updating mute setting..."), "/api/mute_pause", "extra=" + (mutePause ? "off" : "on"));
+                        }
+                    }
+                }
+
+                // Row 3a5: Two fingers in CarPlay (#131)
+                Rectangle {
+                    visible: cpInstalled
+                    width: parent.width; height: 96
+                    color: appRoot.helpTopic === "multitouch" ? cRailActiveBg : ((rowMultitouchHelpMa.pressed || rowMultitouchMa.pressed) ? cRowPressed : "transparent")
+                    Rectangle { visible: appRoot.helpTopic === "multitouch"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+
+                    Column {
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.left: multitouchSwitch.right; anchors.leftMargin: 20
+                        anchors.right: parent.right; anchors.rightMargin: 88
+                        spacing: 0
+
+                        Text {
+                            text: tr("Two-finger gestures (CarPlay)")
+                            color: cTextStrong
+                            font.family: "HKMC_FONT_R"
+                            font.pixelSize: 29
+                            height: 40; verticalAlignment: Text.AlignVCenter
+                            fontSizeMode: Text.HorizontalFit
+                            minimumPixelSize: 22
+                            width: parent.width
+                        }
+                        Text {
+                            text: multitouch
+                                  ? tr("Enabled — zoom the map with two fingers")
+                                  : tr("Disabled — CarPlay follows one finger")
+                            color: multitouch ? cAccent : cTextSub
+                            font.family: "HKMC_FONT_R"
+                            font.pixelSize: fs(20)
+                            height: 32; verticalAlignment: Text.AlignVCenter
+                            fontSizeMode: Text.HorizontalFit
+                            minimumPixelSize: 17
+                            elide: Text.ElideRight
+                            width: parent.width
+                        }
+                    }
+
+                    Rectangle {
+                        id: multitouchSwitch
+                        anchors.left: parent.left; anchors.leftMargin: 28
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 40; height: 40; radius: 8
+                        color: multitouch ? cAccent : cSwitchOff
+                        border.width: 1
+                        border.color: multitouch ? cAccent : cBtnBorder
+                        Loader { anchors.fill: parent; active: multitouch; sourceComponent: usmCheckCanvasComp }
+                    }
+
+                    Rectangle {
+                        anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                        anchors.leftMargin: 20; anchors.rightMargin: 20
+                        height: 1; color: cDivider
+                    }
+
+                    Rectangle {
+                        anchors.right: parent.right; anchors.rightMargin: 24
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 38; height: 38; radius: 19; z: 2
+                        color: rowMultitouchHelpMa.pressed ? cBtnPressed : (appRoot.helpTopic === "multitouch" ? cAccent : cBtnBg)
+                        border.color: appRoot.helpTopic === "multitouch" ? cAccent : cBtnBorder
+                        border.width: 1
+                        Text {
+                            anchors.centerIn: parent
+                            text: "i"
+                            color: appRoot.helpTopic === "multitouch" ? "#FFFFFF" : cTextSub
+                            font.family: "HKMC_FONT_B"; font.pixelSize: 20
+                        }
+                    }
+                    MouseArea {
+                        id: rowMultitouchHelpMa
+                        width: 84; anchors.right: parent.right
+                        anchors.top: parent.top; anchors.bottom: parent.bottom; z: 3
+                        onClicked: { playBeep(); appRoot.selectHelp("multitouch"); }
+                    }
+
+                    MouseArea {
+                        id: rowMultitouchMa
+                        anchors.left: parent.left; anchors.right: parent.right; anchors.rightMargin: 84; anchors.top: parent.top; anchors.bottom: parent.bottom
+                        onClicked: {
+                            playBeep();
+                            runAction(tr("Updating touch setting..."), "/api/carplay/multitouch", "extra=" + (multitouch ? "off" : "on"));
+                        }
+                    }
+                }
+
+                // Row 3a3: Cluster / HUD Directions Source (#146)
+                Rectangle {
+                    visible: cpInstalled
+                    width: parent.width; height: 126
+                    color: appRoot.helpTopic === "tbt_source" ? cRailActiveBg : (tbtSrcHelpMa.pressed ? cRowPressed : "transparent")
+                    Rectangle { visible: appRoot.helpTopic === "tbt_source"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                    MouseArea { id: tbtSrcHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("tbt_source") }
+
+                    Row {
+                        anchors.top: parent.top; anchors.topMargin: 14
+                        anchors.left: parent.left; anchors.leftMargin: 36
+                        anchors.right: parent.right; anchors.rightMargin: 32
+                        spacing: 14
+
+                        Text {
+                            id: tbtSrcTitle
+                            text: tr("Cluster / HUD Directions Source")
+                            color: cTextStrong
+                            font.family: "HKMC_FONT_R"
+                            font.pixelSize: 29
+                        }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width - tbtSrcTitle.width - 14
+                            text: tbtOnboard ? tr("Built-in Navigation") : tr("Phone (CarPlay / AA)")
+                            color: cAccent
+                            font.family: "HKMC_FONT_R"
+                            font.pixelSize: fs(19)
+                            fontSizeMode: Text.HorizontalFit
+                            minimumPixelSize: 17
+                            elide: Text.ElideRight
+                        }
+                    }
+
+                    Row {
+                        anchors.bottom: parent.bottom; anchors.bottomMargin: 14
+                        anchors.left: parent.left; anchors.leftMargin: 36
+                        spacing: 10
+
+                        Repeater {
+                            model: [
+                                { val: "phone",   label: tr("Phone (CarPlay / AA)"), w: 340 },
+                                { val: "onboard", label: tr("Built-in Navigation"),  w: 340 }
+                            ]
+                            delegate: Rectangle {
+                                width: modelData.w; height: 48; radius: 10
+                                property bool sel: (modelData.val === "onboard") ? appRoot.tbtOnboard : !appRoot.tbtOnboard
+                                color: sel ? cAccent : (tbtSrcMa.pressed ? cBtnPressed : cBtnBg)
+                                border.color: sel ? cAccent : cBtnBorder
+                                border.width: 1
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: modelData.label
+                                    color: parent.sel ? "#FFFFFF" : cText
+                                    font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                    font.pixelSize: fs(21)
+                                    width: parent.width - 16; height: parent.height
+                                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: 17
+                                }
+                                MouseArea {
+                                    id: tbtSrcMa; anchors.fill: parent
+                                    onClicked: {
+                                        playBeep();
+                                        runAction(tr("Updating HUD directions source..."), "/api/tbt_source", "extra=" + modelData.val);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                        anchors.leftMargin: 20; anchors.rightMargin: 20
+                        height: 1; color: cDivider
+                    }
+                }
+
                 // Row 3b: Fast Boot (Navigation later + Home screen priority)
                 Rectangle {
                     width: parent.width; height: 90
@@ -3412,11 +5257,13 @@ Rectangle {
 
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
-                        anchors.left: parent.left; anchors.leftMargin: 36
-                        anchors.right: fbSwitch.left; anchors.rightMargin: 24
+                        anchors.left: fbSwitch.right; anchors.leftMargin: 20
+                        anchors.right: parent.right; anchors.rightMargin: 88
                         spacing: 0
 
                         Text {
+                            width: parent.width; elide: Text.ElideRight
+                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: fs(20)
                             text: tr("Fast Boot (Navigation later)")
                             color: cTextStrong
                             font.family: "HKMC_FONT_R"
@@ -3440,37 +5287,45 @@ Rectangle {
 
                     Rectangle {
                         id: fbSwitch
-                        anchors.right: parent.right; anchors.rightMargin: 36
+                        anchors.left: parent.left; anchors.leftMargin: 28
                         anchors.verticalCenter: parent.verticalCenter
-                        width: 104; height: 50; radius: 25
+                        width: 40; height: 40; radius: 8
                         color: fastBootEnabled ? cAccent : cSwitchOff
-
-                        Rectangle {
-                            width: 40; height: 40; radius: 20
-                            y: 5
-                            x: fastBootEnabled ? 59 : 5
-                            color: "#FFFFFF"
-                            Behavior on x { NumberAnimation { duration: 150 } }
-                        }
+                        border.width: 1
+                        border.color: fastBootEnabled ? cAccent : cBtnBorder
+                        Loader { anchors.fill: parent; active: fastBootEnabled; sourceComponent: usmCheckCanvasComp }
                     }
 
                     Rectangle {
                         anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                        anchors.leftMargin: 32; anchors.rightMargin: 32
+                        anchors.leftMargin: 20; anchors.rightMargin: 20
                         height: 1; color: cDivider
                     }
 
+                    Rectangle {
+                        anchors.right: parent.right; anchors.rightMargin: 24
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 38; height: 38; radius: 19; z: 2
+                        color: rowFbHelpMa.pressed ? cBtnPressed : (appRoot.helpTopic === "fast_boot" ? cAccent : cBtnBg)
+                        border.color: appRoot.helpTopic === "fast_boot" ? cAccent : cBtnBorder
+                        border.width: 1
+                        Text {
+                            anchors.centerIn: parent
+                            text: "i"
+                            color: appRoot.helpTopic === "fast_boot" ? "#FFFFFF" : cTextSub
+                            font.family: "HKMC_FONT_B"; font.pixelSize: 20
+                        }
+                    }
                     MouseArea {
                         id: rowFbHelpMa
-                        anchors.left: parent.left; anchors.right: rowFbMa.left
-                        anchors.top: parent.top; anchors.bottom: parent.bottom
-                        onClicked: appRoot.selectHelp("fast_boot")
+                        width: 84; anchors.right: parent.right
+                        anchors.top: parent.top; anchors.bottom: parent.bottom; z: 3
+                        onClicked: { playBeep(); appRoot.selectHelp("fast_boot"); }
                     }
 
                     MouseArea {
                         id: rowFbMa
-                        width: 168
-                        anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
+                        anchors.left: parent.left; anchors.right: parent.right; anchors.rightMargin: 84; anchors.top: parent.top; anchors.bottom: parent.bottom
                         onClicked: {
                             playBeep();
                             if (fastBootEnabled) {
@@ -3498,11 +5353,13 @@ Rectangle {
 
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
-                        anchors.left: parent.left; anchors.leftMargin: 36
-                        anchors.right: otaSwitch.left; anchors.rightMargin: 24
+                        anchors.left: otaSwitch.right; anchors.leftMargin: 20
+                        anchors.right: parent.right; anchors.rightMargin: 88
                         spacing: 0
 
                         Text {
+                            width: parent.width; elide: Text.ElideRight
+                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: fs(20)
                             text: tr("Block OTA Updates")
                             color: cTextStrong
                             font.family: "HKMC_FONT_R"
@@ -3526,37 +5383,45 @@ Rectangle {
 
                     Rectangle {
                         id: otaSwitch
-                        anchors.right: parent.right; anchors.rightMargin: 36
+                        anchors.left: parent.left; anchors.leftMargin: 28
                         anchors.verticalCenter: parent.verticalCenter
-                        width: 104; height: 50; radius: 25
+                        width: 40; height: 40; radius: 8
                         color: otaEnabled ? cAccent : cSwitchOff
-
-                        Rectangle {
-                            width: 40; height: 40; radius: 20
-                            y: 5
-                            x: otaEnabled ? 59 : 5
-                            color: "#FFFFFF"
-                            Behavior on x { NumberAnimation { duration: 150 } }
-                        }
+                        border.width: 1
+                        border.color: otaEnabled ? cAccent : cBtnBorder
+                        Loader { anchors.fill: parent; active: otaEnabled; sourceComponent: usmCheckCanvasComp }
                     }
 
                     Rectangle {
                         anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                        anchors.leftMargin: 32; anchors.rightMargin: 32
+                        anchors.leftMargin: 20; anchors.rightMargin: 20
                         height: 1; color: cDivider
                     }
 
+                    Rectangle {
+                        anchors.right: parent.right; anchors.rightMargin: 24
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 38; height: 38; radius: 19; z: 2
+                        color: rowOtaHelpMa.pressed ? cBtnPressed : (appRoot.helpTopic === "ota_block" ? cAccent : cBtnBg)
+                        border.color: appRoot.helpTopic === "ota_block" ? cAccent : cBtnBorder
+                        border.width: 1
+                        Text {
+                            anchors.centerIn: parent
+                            text: "i"
+                            color: appRoot.helpTopic === "ota_block" ? "#FFFFFF" : cTextSub
+                            font.family: "HKMC_FONT_B"; font.pixelSize: 20
+                        }
+                    }
                     MouseArea {
                         id: rowOtaHelpMa
-                        anchors.left: parent.left; anchors.right: rowOtaMa.left
-                        anchors.top: parent.top; anchors.bottom: parent.bottom
-                        onClicked: appRoot.selectHelp("ota_block")
+                        width: 84; anchors.right: parent.right
+                        anchors.top: parent.top; anchors.bottom: parent.bottom; z: 3
+                        onClicked: { playBeep(); appRoot.selectHelp("ota_block"); }
                     }
 
                     MouseArea {
                         id: rowOtaMa
-                        width: 168
-                        anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
+                        anchors.left: parent.left; anchors.right: parent.right; anchors.rightMargin: 84; anchors.top: parent.top; anchors.bottom: parent.bottom
                         onClicked: {
                             playBeep();
                             if (otaEnabled) {
@@ -3568,8 +5433,7 @@ Rectangle {
                             } else {
                                 runAction(
                                     tr("Enabling OTA block..."),
-                                    "/api/ota/enable", "", null,
-                                    tr("OTA updates blocked (%1 & SOS unaffected).", brandConnect)
+                                    "/api/ota/enable", ""
                                 );
                             }
                         }
@@ -3584,11 +5448,13 @@ Rectangle {
 
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
-                        anchors.left: parent.left; anchors.leftMargin: 36
-                        anchors.right: sshSwitch.left; anchors.rightMargin: 24
+                        anchors.left: sshSwitch.right; anchors.leftMargin: 20
+                        anchors.right: parent.right; anchors.rightMargin: 88
                         spacing: 0
 
                         Text {
+                            width: parent.width; elide: Text.ElideRight
+                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: fs(20)
                             text: tr("SSH Access (Dropbear :%1)", sshPort)
                             color: cTextStrong
                             font.family: "HKMC_FONT_R"
@@ -3614,37 +5480,45 @@ Rectangle {
 
                     Rectangle {
                         id: sshSwitch
-                        anchors.right: parent.right; anchors.rightMargin: 36
+                        anchors.left: parent.left; anchors.leftMargin: 28
                         anchors.verticalCenter: parent.verticalCenter
-                        width: 104; height: 50; radius: 25
+                        width: 40; height: 40; radius: 8
                         color: sshRunning ? cAccent : cSwitchOff
-
-                        Rectangle {
-                            width: 40; height: 40; radius: 20
-                            y: 5
-                            x: sshRunning ? 59 : 5
-                            color: "#FFFFFF"
-                            Behavior on x { NumberAnimation { duration: 150 } }
-                        }
+                        border.width: 1
+                        border.color: sshRunning ? cAccent : cBtnBorder
+                        Loader { anchors.fill: parent; active: sshRunning; sourceComponent: usmCheckCanvasComp }
                     }
 
                     Rectangle {
                         anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                        anchors.leftMargin: 32; anchors.rightMargin: 32
+                        anchors.leftMargin: 20; anchors.rightMargin: 20
                         height: 1; color: cDivider
                     }
 
+                    Rectangle {
+                        anchors.right: parent.right; anchors.rightMargin: 24
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 38; height: 38; radius: 19; z: 2
+                        color: rowSshHelpMa.pressed ? cBtnPressed : (appRoot.helpTopic === "ssh_access" ? cAccent : cBtnBg)
+                        border.color: appRoot.helpTopic === "ssh_access" ? cAccent : cBtnBorder
+                        border.width: 1
+                        Text {
+                            anchors.centerIn: parent
+                            text: "i"
+                            color: appRoot.helpTopic === "ssh_access" ? "#FFFFFF" : cTextSub
+                            font.family: "HKMC_FONT_B"; font.pixelSize: 20
+                        }
+                    }
                     MouseArea {
                         id: rowSshHelpMa
-                        anchors.left: parent.left; anchors.right: rowSshMa.left
-                        anchors.top: parent.top; anchors.bottom: parent.bottom
-                        onClicked: appRoot.selectHelp("ssh_access")
+                        width: 84; anchors.right: parent.right
+                        anchors.top: parent.top; anchors.bottom: parent.bottom; z: 3
+                        onClicked: { playBeep(); appRoot.selectHelp("ssh_access"); }
                     }
 
                     MouseArea {
                         id: rowSshMa
-                        width: 168
-                        anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
+                        anchors.left: parent.left; anchors.right: parent.right; anchors.rightMargin: 84; anchors.top: parent.top; anchors.bottom: parent.bottom
                         onClicked: {
                             playBeep();
                             if (sshRunning) {
@@ -3673,10 +5547,12 @@ Rectangle {
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
                         anchors.left: parent.left; anchors.leftMargin: 36
-                        anchors.right: wifiArrowBtn.left; anchors.rightMargin: 24
+                        anchors.right: wifiInfoBtn.left; anchors.rightMargin: 16
                         spacing: 0
 
                         Text {
+                            width: parent.width; elide: Text.ElideRight
+                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: fs(20)
                             text: tr("Wi-Fi Connections")
                             color: cTextStrong
                             font.family: "HKMC_FONT_R"
@@ -3698,11 +5574,44 @@ Rectangle {
                         }
                     }
 
+                    MouseArea {
+                        id: rowWifiMa
+                        anchors.fill: parent
+                        onClicked: {
+                            playBeep();
+                            appRoot.currentTab = 4;
+                            fetchSavedWifi();
+                            scanWifi();
+                        }
+                    }
+
+                    Rectangle {
+                        id: wifiInfoBtn
+                        anchors.right: wifiArrowBtn.left; anchors.rightMargin: 12
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 44; height: 44; radius: 22; z: 3
+                        color: rowWifiHelpMa.pressed ? cBtnPressed : (appRoot.helpTopic === "wifi_jump" ? cAccent : cBtnBg)
+                        border.color: appRoot.helpTopic === "wifi_jump" ? cAccent : cBtnBorder
+                        border.width: 1
+                        Text {
+                            anchors.centerIn: parent
+                            text: "i"
+                            color: appRoot.helpTopic === "wifi_jump" ? "#FFFFFF" : cTextSub
+                            font.family: "HKMC_FONT_B"
+                            font.pixelSize: 22
+                        }
+                        MouseArea {
+                            id: rowWifiHelpMa
+                            anchors.fill: parent
+                            onClicked: { playBeep(); appRoot.selectHelp("wifi_jump"); }
+                        }
+                    }
+
                     Rectangle {
                         id: wifiArrowBtn
                         anchors.right: parent.right; anchors.rightMargin: 36
                         anchors.verticalCenter: parent.verticalCenter
-                        width: 104; height: 50; radius: 12
+                        width: 104; height: 50; radius: 12; z: 2
                         color: rowWifiMa.pressed ? cBtnPressed : cBtnBg
                         border.color: rowWifiMa.pressed ? cAccent : cBtnBorder
                         border.width: 1
@@ -3714,25 +5623,6 @@ Rectangle {
                             font.pixelSize: 28
                         }
                     }
-
-                    MouseArea {
-                        id: rowWifiHelpMa
-                        anchors.left: parent.left; anchors.right: rowWifiMa.left
-                        anchors.top: parent.top; anchors.bottom: parent.bottom
-                        onClicked: appRoot.selectHelp("wifi_jump")
-                    }
-
-                    MouseArea {
-                        id: rowWifiMa
-                        width: 168
-                        anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
-                        onClicked: {
-                            playBeep();
-                            appRoot.currentTab = 4;
-                            fetchSavedWifi();
-                            scanWifi();
-                        }
-                    }
                 }
                 }
             }
@@ -3742,168 +5632,353 @@ Rectangle {
                 color: cDivider
             }
 
-            // Right Contextual Info Panel
+            // Right Contextual 3D Studio Stage & Info Panel
             Item {
                 x: 951; y: 0; width: 589; height: parent.height
 
                 Column {
                     visible: appRoot.helpTopic === ""
-                    anchors.top: parent.top; anchors.topMargin: 22
-                    anchors.left: parent.left; anchors.leftMargin: 36
-                    anchors.right: parent.right; anchors.rightMargin: 36
-                    spacing: 14
-                    Row {
-                        width: parent.width
-                        spacing: 20
+                    anchors.top: parent.top; anchors.topMargin: 12
+                    anchors.left: parent.left; anchors.leftMargin: 32
+                    anchors.right: parent.right; anchors.rightMargin: 32
+                    anchors.bottom: tab0FootRow.top; anchors.bottomMargin: 10
+                    spacing: 10
 
-                        Rectangle {
-                            width: 92; height: 92; radius: 20
-                            color: cCardBg
-                            border.color: cDividerStrong
-                            border.width: 1
+                    // Live 3D Studio Stage: Dual-Screen Dashboard (stage_dash.jpg, 640x360 -> 512x288)
+                    Rectangle {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: 512; height: 288; radius: 14
+                        color: "#0A0B0D"
+                        border.color: cDividerStrong; border.width: isDay ? 1 : 0
+                        clip: true
+
+                        Image {
+                            anchors.fill: parent
+                            source: "stage_dash.jpg"
+                            fillMode: Image.PreserveAspectFit
+                            asynchronous: false
+                            visible: status === Image.Ready
+                        }
+
+                        Canvas {
+                            id: dashStageCanvas
+                            anchors.fill: parent
+                            antialiasing: true
+                            property bool stActive: appRoot.cpApActive || appRoot.cpIap2bt
+                            property string stUltra: appRoot.cpUltraMode
+                            property string stStyle: appRoot.cpUltraStyle
+                            property string stDock: appRoot.cpDockMode
+                            property string stCorners: appRoot.cpCornersMode
+                            property bool stSplit: appRoot.cpSplitScreen || appRoot.evPanelEnabled
+                            property bool stTbt: appRoot.cpHudshimEnabled
+                            property string stAccent: appRoot.cAccent
+                            property string stTeal: appRoot.cTeal
+                            onStActiveChanged: requestPaint()
+                            onStUltraChanged: requestPaint()
+                            onStStyleChanged: requestPaint()
+                            onStDockChanged: requestPaint()
+                            onStCornersChanged: requestPaint()
+                            onStSplitChanged: requestPaint()
+                            onStTbtChanged: requestPaint()
+                            onStAccentChanged: requestPaint()
+                            onStTealChanged: requestPaint()
+                            Component.onCompleted: requestPaint()
+
+                            onPaint: {
+                                var ctx = getContext("2d");
+                                var W = width, H = height;
+                                ctx.clearRect(0, 0, W, H);
+
+                                // Calibrated 12.3" glass bezel quad (normalized to 608x342 reference)
+                                var p0 = [W * 274 / 608, H * 108 / 342];
+                                var p1 = [W * 407 / 608, H * 116 / 342];
+                                var p2 = [W * 411 / 608, H * 173 / 342];
+                                var p3 = [W * 274 / 608, H * 162 / 342];
+                                function bilerp(u, v) {
+                                    var tx = p0[0] + (p1[0] - p0[0]) * u;
+                                    var ty = p0[1] + (p1[1] - p0[1]) * u;
+                                    var bx = p3[0] + (p2[0] - p3[0]) * u;
+                                    var by = p3[1] + (p2[1] - p3[1]) * u;
+                                    return [tx + (bx - tx) * v, ty + (by - ty) * v];
+                                }
+                                function quadPath(u0, v0, u1, v1) {
+                                    var a = bilerp(u0, v0), b = bilerp(u1, v0), c = bilerp(u1, v1), d = bilerp(u0, v1);
+                                    ctx.beginPath();
+                                    ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+                                    ctx.lineTo(c[0], c[1]); ctx.lineTo(d[0], d[1]);
+                                    ctx.closePath();
+                                }
+
+                                // Soft ambient screen spill glow
+                                if (stActive) {
+                                    var gc = bilerp(0.5, 0.5);
+                                    var g = ctx.createRadialGradient(gc[0], gc[1], 4, gc[0], gc[1], W * 0.16);
+                                    g.addColorStop(0.0, appRoot.hexToCssRgba(stAccent, 0.22));
+                                    g.addColorStop(1.0, appRoot.hexToCssRgba(stAccent, 0.0));
+                                    ctx.fillStyle = g;
+                                    ctx.fillRect(0, 0, W, H);
+                                }
+
+                                // Clip strictly inside the tilted 12.3" screen bezel
+                                ctx.save();
+                                quadPath(0, 0, 1, 1);
+                                ctx.clip();
+
+                                // Base dark CarPlay canvas
+                                ctx.fillStyle = stActive ? "#0D1520" : "#0A0C10";
+                                quadPath(0, 0, 1, 1);
+                                ctx.fill();
+
+                                // Subtle map grid & route inside main area
+                                var mapU0 = (stDock === "bottom") ? 0.02 : 0.14;
+                                var mapU1 = stSplit ? 0.68 : 0.98;
+                                var mapV1 = (stDock === "bottom") ? 0.78 : (stUltra !== "off" ? 0.74 : 0.96);
+
+                                ctx.strokeStyle = stActive ? "rgba(255, 255, 255, 0.10)" : "rgba(255, 255, 255, 0.04)";
+                                ctx.lineWidth = 1;
+                                for (var r = 1; r <= 3; r++) {
+                                    var ra = bilerp(mapU0, r * 0.24), rb = bilerp(mapU1, r * 0.24);
+                                    ctx.beginPath(); ctx.moveTo(ra[0], ra[1]); ctx.lineTo(rb[0], rb[1]); ctx.stroke();
+                                }
+                                // Glowing route polyline
+                                var rt0 = bilerp(mapU0 + 0.10, mapV1 - 0.10);
+                                var rt1 = bilerp(mapU0 + 0.24, 0.52);
+                                var rt2 = bilerp(mapU0 + 0.36, 0.34);
+                                var rt3 = bilerp(mapU1 - 0.10, 0.22);
+                                ctx.strokeStyle = stActive ? stAccent : "#35404E";
+                                ctx.lineWidth = 2.4;
+                                ctx.beginPath();
+                                ctx.moveTo(rt0[0], rt0[1]); ctx.lineTo(rt1[0], rt1[1]);
+                                ctx.lineTo(rt2[0], rt2[1]); ctx.lineTo(rt3[0], rt3[1]);
+                                ctx.stroke();
+
+                                // Dock bar (left side vs bottom)
+                                ctx.fillStyle = stActive ? "rgba(20, 28, 40, 0.92)" : "rgba(18, 22, 28, 0.7)";
+                                if (stDock === "bottom") {
+                                    quadPath(0.01, 0.80, 0.99, 0.99);
+                                    ctx.fill();
+                                    for (var di = 0; di < 4; di++) {
+                                        ctx.fillStyle = (di === 0 && stActive) ? stAccent : "rgba(255,255,255,0.28)";
+                                        quadPath(0.14 + di * 0.18, 0.84, 0.22 + di * 0.18, 0.95);
+                                        ctx.fill();
+                                    }
+                                } else {
+                                    quadPath(0.01, 0.02, 0.12, 0.98);
+                                    ctx.fill();
+                                    for (var dj = 0; dj < 4; dj++) {
+                                        ctx.fillStyle = (dj === 0 && stActive) ? stAccent : "rgba(255,255,255,0.28)";
+                                        quadPath(0.03, 0.09 + dj * 0.22, 0.10, 0.23 + dj * 0.22);
+                                        ctx.fill();
+                                    }
+                                }
+
+                                // CarPlay Ultra Climate / Car bar cards
+                                if (stUltra !== "off" && stDock !== "bottom") {
+                                    ctx.fillStyle = "rgba(18, 209, 180, 0.22)";
+                                    quadPath(mapU0, 0.78, mapU0 + 0.24, 0.95); ctx.fill();
+                                    ctx.fillStyle = "rgba(0, 180, 240, 0.22)";
+                                    quadPath(mapU0 + 0.27, 0.78, mapU1 - 0.02, 0.95); ctx.fill();
+                                }
+
+                                // Right 1/3 Split-Screen EV / Telemetry curve
+                                if (stSplit) {
+                                    ctx.fillStyle = "rgba(12, 18, 28, 0.92)";
+                                    quadPath(0.70, 0.02, 0.99, (stDock === "bottom" ? 0.78 : 0.98));
+                                    ctx.fill();
+                                    ctx.strokeStyle = stActive ? stTeal : "#3A4654";
+                                    ctx.lineWidth = 1.6;
+                                    var sp0 = bilerp(0.73, 0.62), sp1 = bilerp(0.80, 0.42), sp2 = bilerp(0.88, 0.50), sp3 = bilerp(0.96, 0.26);
+                                    ctx.beginPath();
+                                    ctx.moveTo(sp0[0], sp0[1]); ctx.lineTo(sp1[0], sp1[1]);
+                                    ctx.lineTo(sp2[0], sp2[1]); ctx.lineTo(sp3[0], sp3[1]);
+                                    ctx.stroke();
+                                }
+
+                                // Dim when paused/inactive
+                                if (!stActive) {
+                                    ctx.fillStyle = "rgba(10, 11, 13, 0.68)";
+                                    quadPath(0, 0, 1, 1);
+                                    ctx.fill();
+                                }
+                                ctx.restore();
+
+                                // Crisp bezel rim
+                                ctx.strokeStyle = stActive ? (stCorners === "rounded" ? appRoot.hexToCssRgba(stAccent, 0.55) : "rgba(255, 255, 255, 0.35)") : "rgba(255, 255, 255, 0.12)";
+                                ctx.lineWidth = 1.2;
+                                quadPath(0, 0, 1, 1);
+                                ctx.stroke();
+
+                                // Left Instrument Cluster Turn-by-Turn arrow at (246/608, 134/342)
+                                if (stTbt && stActive) {
+                                    var cx = W * 246 / 608, cy = H * 134 / 342;
+                                    var cg = ctx.createRadialGradient(cx, cy, 1, cx, cy, 16);
+                                    cg.addColorStop(0.0, appRoot.hexToCssRgba(stAccent, 0.45));
+                                    cg.addColorStop(1.0, appRoot.hexToCssRgba(stAccent, 0.0));
+                                    ctx.fillStyle = cg;
+                                    ctx.beginPath(); ctx.arc(cx, cy, 16, 0, Math.PI * 2); ctx.fill();
+                                    ctx.strokeStyle = stAccent;
+                                    ctx.lineWidth = 2.0;
+                                    ctx.lineCap = "round"; ctx.lineJoin = "round";
+                                    ctx.beginPath();
+                                    ctx.moveTo(cx - 2, cy + 6); ctx.lineTo(cx - 2, cy - 2); ctx.lineTo(cx + 5, cy - 2);
+                                    ctx.moveTo(cx + 2, cy - 5); ctx.lineTo(cx + 5, cy - 2); ctx.lineTo(cx + 2, cy + 1);
+                                    ctx.stroke();
+                                }
+                            }
+                        }
+                    }
+
+                    // Compact Wi-Fi & Cluster TBT readout below the 3D stage
+                    Flickable {
+                        width: parent.width
+                        height: parent.height - 298
+                        contentWidth: width
+                        contentHeight: tab0InfoCol.height
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+
+                        Column {
+                            id: tab0InfoCol
+                            width: parent.width
+                            spacing: 8
 
                             Row {
-                                anchors.centerIn: parent
-                                spacing: 7
-                                Repeater {
-                                    model: 4
-                                    delegate: Rectangle {
-                                        width: 12
-                                        height: 15 + index * 11
-                                        radius: 3
-                                        anchors.bottom: parent.bottom
-                                        color: (wifiConnected && wifiBars > index) ? cAccent : cSwitchOff
-                                    }
-                                }
-                            }
-                        }
-
-                        Column {
-                            width: parent.width - 112
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: 0
-
-                            Text {
-                                text: wifiConnected ? wifiSsid : tr("Wi-Fi disconnected")
-                                color: cTextStrong
-                                font.family: "HKMC_FONT_B"
-                                font.pixelSize: 30
-                                height: 38; verticalAlignment: Text.AlignVCenter
-                                elide: Text.ElideRight
                                 width: parent.width
-                            }
-                            Text {
-                                text: wifiModeLabel()
-                                color: wifiConnected ? cAccent : cTextSub
-                                font.family: "HKMC_FONT_R"
-                                font.pixelSize: fs(24)
-                                height: 36; verticalAlignment: Text.AlignVCenter
-                            }
-                            Text {
-                                text: wifiIpv4 ? ("IP: " + wifiIpv4) : tr("No IP address")
-                                color: cTextSub
-                                font.family: "HKMC_FONT_R"
-                                font.pixelSize: fs(22)
-                                height: 34; verticalAlignment: Text.AlignVCenter
-                            }
-                        }
-                    }
+                                spacing: 14
 
-                    Text {
-                        width: parent.width
-                        text: tr("SSH works alongside CarPlay AP. Pause CarPlay to join another Wi-Fi network without rebooting.")
-                        color: cText
-                        font.family: "HKMC_FONT_R"
-                        font.pixelSize: fs(21)
-                        lineHeightMode: Text.FixedHeight; lineHeight: 35
-                        wrapMode: Text.WordWrap
-                    }
+                                Row {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 4
+                                    Repeater {
+                                        model: 4
+                                        delegate: Rectangle {
+                                            width: 6; height: 8 + index * 5; radius: 2
+                                            anchors.bottom: parent.bottom
+                                            color: (wifiConnected && wifiBars > index) ? cAccent : cSwitchOff
+                                        }
+                                    }
+                                }
 
-                    // addioCable Cluster/HUD TBT Filter quick status & live toggle
-                    Rectangle {
-                        visible: cpInstalled
-                        width: parent.width; height: 84; radius: 14
-                        color: cCardBg
-                        border.color: cpHudshimEnabled ? cAccent : cDividerStrong
-                        border.width: 1
-
-                        Column {
-                            anchors.left: parent.left; anchors.leftMargin: 18
-                            anchors.right: hudBtn.left; anchors.rightMargin: 12
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: 0
-                            Text {
-                                text: tr("Cluster/HUD TBT Filter")
-                                color: cTextStrong
-                                font.family: "HKMC_FONT_B"; font.pixelSize: fs(22)
-                                height: 31; verticalAlignment: Text.AlignVCenter; width: parent.width
-                                fontSizeMode: Text.HorizontalFit; minimumPixelSize: 17
-                            }
-                            Text {
-                                text: cpHudshimEnabled
-                                      ? (cpHudshimLoaded ? tr("Active (libhudshim loaded)") : tr("Enabled on next boot"))
-                                      : tr("Pass-through (stock compass)")
-                                color: cTextSub
-                                font.family: "HKMC_FONT_R"; font.pixelSize: fs(19); fontSizeMode: Text.HorizontalFit; minimumPixelSize: 17
-                                height: 31; verticalAlignment: Text.AlignVCenter
-                                elide: Text.ElideRight; width: parent.width
-                            }
-                        }
-
-                        Rectangle {
-                            id: hudBtn
-                            anchors.right: parent.right; anchors.rightMargin: 14
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 112; height: 50; radius: 10
-                            color: hudMa.pressed ? cBtnPressed : (cpHudshimEnabled ? cAccent : cBtnBg)
-                            border.color: cpHudshimEnabled ? cAccent : cBtnBorder
-                            border.width: 1
-                            Text {
-                                anchors.centerIn: parent
-                                text: cpHudshimEnabled ? tr("ON") : tr("Off")
-                                color: cpHudshimEnabled ? "#FFFFFF" : cText
-                                font.family: "HKMC_FONT_B"; font.pixelSize: fs(22); width: parent.width - 16; height: parent.height; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 19
-                            }
-                            MouseArea {
-                                id: hudMa; anchors.fill: parent
-                                onClicked: {
-                                    playBeep();
-                                    if (cpHudshimEnabled) {
-                                        runAction(
-                                            tr("Disabling TBT filter..."),
-                                            "/api/carplay/hudshim-off", "", null,
-                                            tr("Cluster/HUD TBT filter disabled (live pass-through).")
-                                        );
-                                    } else {
-                                        runAction(
-                                            tr("Enabling TBT filter..."),
-                                            "/api/carplay/hudshim-on", "", null,
-                                            tr("Cluster/HUD TBT filter enabled.")
-                                        );
+                                Column {
+                                    width: parent.width - 48
+                                    spacing: 0
+                                    Text {
+                                        text: (wifiConnected ? wifiSsid : tr("Wi-Fi disconnected")) + " · " + wifiModeLabel()
+                                        color: cTextStrong
+                                        font.family: "HKMC_FONT_R"; font.pixelSize: fs(21)
+                                        elide: Text.ElideRight; width: parent.width
+                                    }
+                                    Text {
+                                        text: wifiIpv4 ? ("IP: " + wifiIpv4) : tr("No IP address")
+                                        color: cTextSub
+                                        font.family: "HKMC_FONT_R"; font.pixelSize: fs(18)
+                                        elide: Text.ElideRight; width: parent.width
                                     }
                                 }
                             }
+
+                            // addioCable Cluster/HUD TBT Filter quick status & live toggle
+                            Rectangle {
+                                visible: cpInstalled
+                                width: parent.width; height: 64
+                                color: "transparent"
+
+                                Rectangle { anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right; height: 1; color: cDivider }
+                                Rectangle { anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right; height: 1; color: cDivider }
+
+                                Column {
+                                    anchors.left: parent.left
+                                    anchors.right: hudBtn.left; anchors.rightMargin: 12
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 0
+                                    Text {
+                                        text: tr("Cluster/HUD TBT Filter")
+                                        color: cTextStrong
+                                        font.family: "HKMC_FONT_R"; font.pixelSize: fs(21)
+                                        height: 28; verticalAlignment: Text.AlignVCenter; width: parent.width
+                                        fontSizeMode: Text.HorizontalFit; minimumPixelSize: 16
+                                    }
+                                    Text {
+                                        text: cpHudshimEnabled
+                                              ? (cpHudshimLoaded ? tr("Active (libhudshim loaded)") : tr("Enabled on next boot"))
+                                              : tr("Pass-through (stock compass)")
+                                        color: cTextSub
+                                        font.family: "HKMC_FONT_R"; font.pixelSize: fs(17); fontSizeMode: Text.HorizontalFit; minimumPixelSize: 15
+                                        height: 24; verticalAlignment: Text.AlignVCenter
+                                        elide: Text.ElideRight; width: parent.width
+                                    }
+                                }
+
+                                Rectangle {
+                                    id: hudBtn
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 96; height: 42; radius: 9
+                                    color: hudMa.pressed ? cBtnPressed : (cpHudshimEnabled ? cAccent : cBtnBg)
+                                    border.color: cpHudshimEnabled ? cAccent : cBtnBorder
+                                    border.width: 1
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: cpHudshimEnabled ? tr("ON") : tr("Off")
+                                        color: cpHudshimEnabled ? "#FFFFFF" : cText
+                                        font.family: "HKMC_FONT_R"; font.pixelSize: fs(20)
+                                        width: parent.width - 12; height: parent.height
+                                        horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                        fontSizeMode: Text.HorizontalFit; minimumPixelSize: 17
+                                    }
+                                    MouseArea {
+                                        id: hudMa; anchors.fill: parent
+                                        onClicked: {
+                                            playBeep();
+                                            if (cpHudshimEnabled) {
+                                                runAction(
+                                                    tr("Disabling TBT filter..."),
+                                                    "/api/carplay/hudshim-off", "", null,
+                                                    tr("Cluster/HUD TBT filter disabled (live pass-through).")
+                                                );
+                                            } else {
+                                                runAction(
+                                                    tr("Enabling TBT filter..."),
+                                                    "/api/carplay/hudshim-on", "", null,
+                                                    tr("Cluster/HUD TBT filter enabled.")
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text {
+                                width: parent.width
+                                text: tr("SSH works alongside CarPlay AP. Pause CarPlay to join another Wi-Fi network without rebooting.")
+                                color: cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(17)
+                                wrapMode: Text.WordWrap
+                            }
+
+                            Text {
+                                width: parent.width
+                                text: tr("Tip: Tap any setting name on the left for a detailed option guide.")
+                                color: cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(17)
+                                wrapMode: Text.WordWrap
+                            }
                         }
-                    }
-                    Text {
-                        width: parent.width
-                        text: tr("Tip: Tap any setting name on the left for a detailed option guide.")
-                        color: cTextSub
-                        font.family: "HKMC_FONT_R"
-                        font.pixelSize: fs(18)
-                        wrapMode: Text.WordWrap
                     }
                 }
 
                 Row {
+                    id: tab0FootRow
                     visible: appRoot.helpTopic === ""
-                    anchors.left: parent.left; anchors.leftMargin: 36
-                    anchors.right: parent.right; anchors.rightMargin: 36
-                    anchors.bottom: parent.bottom; anchors.bottomMargin: 28
-                    spacing: 14
+                    anchors.left: parent.left; anchors.leftMargin: 32
+                    anchors.right: parent.right; anchors.rightMargin: 32
+                    anchors.bottom: parent.bottom; anchors.bottomMargin: 16
+                    spacing: 12
 
                     Rectangle {
-                        width: (parent.width - 14) / 2; height: 68; radius: 14
+                        width: (parent.width - 12) / 2; height: 56; radius: 12
                         color: detQMa.pressed ? cBtnPressed : cBtnBg
                         border.color: detQMa.pressed ? cAccent : cBtnBorder
                         border.width: 1
@@ -3912,13 +5987,13 @@ Rectangle {
                             text: tr("Wi-Fi Details")
                             color: detQMa.pressed ? cAccent : cText
                             font.family: "HKMC_FONT_R"
-                            font.pixelSize: fs(26)
+                            font.pixelSize: fs(23)
                             width: parent.width - 16
                             height: parent.height
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                             fontSizeMode: Text.HorizontalFit
-                            minimumPixelSize: 23
+                            minimumPixelSize: 19
                         }
                         MouseArea {
                             id: detQMa; anchors.fill: parent
@@ -3927,7 +6002,7 @@ Rectangle {
                     }
 
                     Rectangle {
-                        width: (parent.width - 14) / 2; height: 68; radius: 14
+                        width: (parent.width - 12) / 2; height: 56; radius: 12
                         color: refQMa.pressed ? cBtnPressed : cBtnBg
                         border.color: refQMa.pressed ? cAccent : cBtnBorder
                         border.width: 1
@@ -3936,17 +6011,17 @@ Rectangle {
                             text: tr("Refresh|status")
                             color: refQMa.pressed ? cAccent : cText
                             font.family: "HKMC_FONT_R"
-                            font.pixelSize: fs(26)
+                            font.pixelSize: fs(23)
                             width: parent.width - 16
                             height: parent.height
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                             fontSizeMode: Text.HorizontalFit
-                            minimumPixelSize: 23
+                            minimumPixelSize: 19
                         }
                         MouseArea {
                             id: refQMa; anchors.fill: parent
-                            onClicked: { playBeep(); fetchStatus(); showToast(tr("Status refreshed."), false); }
+                            onClicked: { playBeep(); refreshByDriver(tr("Status refreshed.")); }
                         }
                     }
                 }
@@ -4016,7 +6091,7 @@ Rectangle {
 
                     Rectangle {
                         anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                        anchors.leftMargin: 32; anchors.rightMargin: 32
+                        anchors.leftMargin: 20; anchors.rightMargin: 20
                         height: 1; color: cDividerStrong
                     }
                 }
@@ -4128,10 +6203,10 @@ Rectangle {
                                             id: ahPreMa; anchors.fill: parent
                                             onClicked: {
                                                 playBeep();
-                                                runAction(
-                                                    tr("Updating auto-heat settings..."),
-                                                    "/api/autoheat/set", "extra=" + modelData.val
-                                                );
+                                                var preset = modelData.val;
+                                                appRoot.flushAhThresholds(function() {	// a threshold just changed is saved first
+                                                    runAction(tr("Updating auto-heat settings..."), "/api/autoheat/set", "extra=" + preset);
+                                                });
                                             }
                                         }
                                     }
@@ -4165,11 +6240,7 @@ Rectangle {
                                                 "/api/autoheat/trigger", ""
                                             );
                                         };
-                                        if (appRoot.ahThreshDirty) {
-                                            appRoot.flushAhThresholds(doTrigger);
-                                        } else {
-                                            doTrigger();
-                                        }
+                                        appRoot.flushAhThresholds(doTrigger);
                                     }
                                 }
                             }
@@ -4254,11 +6325,10 @@ Rectangle {
                                                     id: zOptMa; anchors.fill: parent
                                                     onClicked: {
                                                         playBeep();
-                                                        runAction(
-                                                            tr("Updating auto-heat settings..."),
-                                                            "/api/autoheat/set",
-                                                            "extra=" + zoneCard.zItem.key + "=" + modelData.v
-                                                        );
+                                                        var zone = zoneCard.zItem.key + "=" + modelData.v;
+                                                        appRoot.flushAhThresholds(function() {
+                                                            runAction(tr("Updating auto-heat settings..."), "/api/autoheat/set", "extra=" + zone);
+                                                        });
                                                     }
                                                 }
                                             }
@@ -4457,7 +6527,7 @@ Rectangle {
                                     property var tItem: modelData
                                     width: tStepCard.tItem.w; height: 58; radius: 11
                                     color: cCardBg
-                                    border.color: appRoot.ahThreshDirty ? cAccent : cDividerStrong
+                                    border.color: appRoot.ahThreshFailed ? cWarn : appRoot.ahThreshDirty ? cAccent : cDividerStrong
                                     border.width: 1
 
                                     Rectangle {
@@ -4534,7 +6604,87 @@ Rectangle {
                             anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
                             anchors.leftMargin: 32; anchors.rightMargin: 32
                             height: 1; color: cDivider
-                            visible: false
+                        }
+                    }
+
+                    // Row 1c: Auto-Off Timer (Off / 5 / 10 / 15 / 20 min) (#167)
+                    Rectangle {
+                        width: parent.width; height: 112
+                        color: appRoot.helpTopic === "ah_off_min" ? cRailActiveBg : (ahOffHelpMa.pressed ? cRowPressed : "transparent")
+                        Rectangle { visible: appRoot.helpTopic === "ah_off_min"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                        MouseArea { id: ahOffHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("ah_off_min") }
+
+                        Column {
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: parent.left; anchors.leftMargin: 36
+                            anchors.right: ahOffSegRow.left; anchors.rightMargin: 16
+                            spacing: 4
+
+                            Text {
+                                width: parent.width; elide: Text.ElideRight
+                                fontSizeMode: Text.HorizontalFit; minimumPixelSize: fs(20)
+                                text: tr("Auto-Off Timer")
+                                color: cTextStrong
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: 29
+                                height: 38; verticalAlignment: Text.AlignVCenter
+                            }
+                            Text {
+                                width: parent.width; elide: Text.ElideRight
+                                fontSizeMode: Text.HorizontalFit; minimumPixelSize: 16
+                                text: ahOffMin > 0
+                                      ? tr("Turns off auto-heated seats and wheel after %1 min", ahOffMin)
+                                      : tr("Off: seats stay at their auto-heated level")
+                                color: ahOffMin > 0 ? cAccent : cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(19)
+                                height: 32; verticalAlignment: Text.AlignVCenter
+                            }
+                        }
+
+                        Row {
+                            id: ahOffSegRow
+                            anchors.right: parent.right; anchors.rightMargin: 32
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 8
+
+                            Repeater {
+                                model: [
+                                    { val: 0,  label: tr("Off"), w: 78 },
+                                    { val: 5,  label: "5m",      w: 68 },
+                                    { val: 10, label: "10m",     w: 68 },
+                                    { val: 15, label: "15m",     w: 68 },
+                                    { val: 20, label: "20m",     w: 68 }
+                                ]
+                                delegate: Rectangle {
+                                    width: modelData.w; height: 48; radius: 10
+                                    property bool sel: appRoot.ahOffMin === modelData.val
+                                    color: sel ? cAccent : (ahOffBtnMa.pressed ? cBtnPressed : cBtnBg)
+                                    border.color: sel ? cAccent : cBtnBorder
+                                    border.width: 1
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: modelData.label
+                                        color: parent.sel ? "#FFFFFF" : cText
+                                        font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                        font.pixelSize: fs(20)
+                                        width: parent.width - 10; height: parent.height
+                                        horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                        fontSizeMode: Text.HorizontalFit; minimumPixelSize: 15
+                                    }
+                                    MouseArea {
+                                        id: ahOffBtnMa; anchors.fill: parent
+                                        onClicked: {
+                                            playBeep();
+                                            appRoot.selectHelp("ah_off_min");
+                                            var v = modelData.val;
+                                            appRoot.flushAhThresholds(function() {
+                                                runAction(tr("Updating auto-heat settings..."), "/api/autoheat/set", "extra=off_min=" + v);
+                                            });
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     }
@@ -4566,10 +6716,22 @@ Rectangle {
                                 anchors.right: rcVentModeRow.left; anchors.rightMargin: 16
                                 spacing: 4
 
+                                Text {
+                                    id: voTitleMeasure
+                                    visible: false
+                                    text: voTitleTxt.text
+                                    font.family: "HKMC_FONT_R"
+                                    font.pixelSize: 29
+                                }
                                 Row {
+                                    width: parent.width
                                     height: 38
                                     spacing: 10
                                     Text {
+                                        id: voTitleTxt
+                                        width: Math.min(Math.ceil(voTitleMeasure.implicitWidth) + 2, parent.width - voBetaBadge.width - 10)
+                                        elide: Text.ElideRight
+                                        fontSizeMode: Text.HorizontalFit; minimumPixelSize: fs(20)
                                         text: tr("Summer Vent-Only Mode")
                                         color: cTextStrong
                                         font.family: "HKMC_FONT_R"
@@ -4577,6 +6739,7 @@ Rectangle {
                                         height: 38; verticalAlignment: Text.AlignVCenter
                                     }
                                     Rectangle {
+                                        id: voBetaBadge
                                         anchors.verticalCenter: parent.verticalCenter
                                         width: voBetaTxt.implicitWidth + 16
                                         height: 24
@@ -4674,6 +6837,8 @@ Rectangle {
                                 spacing: 4
 
                                 Text {
+                                    width: parent.width; elide: Text.ElideRight
+                                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: fs(20)
                                     text: tr("Air Intake / Recirculation")
                                     color: cTextStrong
                                     font.family: "HKMC_FONT_R"
@@ -4760,6 +6925,8 @@ Rectangle {
                                 spacing: 4
 
                                 Text {
+                                    width: parent.width; elide: Text.ElideRight
+                                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: fs(20)
                                     text: tr("Front Seat Heating (Cold)")
                                     color: cTextStrong
                                     font.family: "HKMC_FONT_R"
@@ -4849,6 +7016,8 @@ Rectangle {
                                 spacing: 4
 
                                 Text {
+                                    width: parent.width; elide: Text.ElideRight
+                                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: fs(20)
                                     text: tr("Front Seat Ventilation (Summer)")
                                     color: cTextStrong
                                     font.family: "HKMC_FONT_R"
@@ -4939,6 +7108,8 @@ Rectangle {
                                 spacing: 4
 
                                 Text {
+                                    width: parent.width; elide: Text.ElideRight
+                                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: fs(20)
                                     text: tr("Climatization Time (Min / Max)")
                                     color: cTextStrong
                                     font.family: "HKMC_FONT_R"
@@ -4972,7 +7143,7 @@ Rectangle {
                                 Rectangle {
                                     width: 192; height: 60; radius: 11
                                     color: cCardBg
-                                    border.color: appRoot.rcDurDirty ? cAccent : cDividerStrong; border.width: 1
+                                    border.color: appRoot.rcDurFailed ? cWarn : appRoot.rcDurDirty ? cAccent : cDividerStrong; border.width: 1
 
                                     Rectangle {
                                         anchors.left: parent.left; anchors.leftMargin: 6
@@ -5017,7 +7188,7 @@ Rectangle {
                                 Rectangle {
                                     width: 192; height: 60; radius: 11
                                     color: cCardBg
-                                    border.color: appRoot.rcDurDirty ? cAccent : cDividerStrong; border.width: 1
+                                    border.color: appRoot.rcDurFailed ? cWarn : appRoot.rcDurDirty ? cAccent : cDividerStrong; border.width: 1
 
                                     Rectangle {
                                         anchors.left: parent.left; anchors.leftMargin: 6
@@ -5074,11 +7245,13 @@ Rectangle {
 
                             Column {
                                 anchors.verticalCenter: parent.verticalCenter
-                                anchors.left: parent.left; anchors.leftMargin: 36
-                                anchors.right: rcLogSwitch.left; anchors.rightMargin: 24
+                                anchors.left: rcLogSwitch.right; anchors.leftMargin: 20
+                                anchors.right: parent.right; anchors.rightMargin: 88
                                 spacing: 3
 
                                 Text {
+                                    width: parent.width; elide: Text.ElideRight
+                                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: fs(20)
                                     text: tr("%1 Remote Climate Log", brandConnect)
                                     color: cTextStrong
                                     font.family: "HKMC_FONT_R"
@@ -5102,31 +7275,39 @@ Rectangle {
 
                             Rectangle {
                                 id: rcLogSwitch
-                                anchors.right: parent.right; anchors.rightMargin: 36
+                                anchors.left: parent.left; anchors.leftMargin: 28
                                 anchors.verticalCenter: parent.verticalCenter
-                                width: 104; height: 50; radius: 25
+                                width: 40; height: 40; radius: 8
                                 color: rcLogEnabled ? cAccent : cSwitchOff
-
-                                Rectangle {
-                                    width: 40; height: 40; radius: 20
-                                    y: 5
-                                    x: rcLogEnabled ? 59 : 5
-                                    color: "#FFFFFF"
-                                    Behavior on x { NumberAnimation { duration: 150 } }
-                                }
+                                border.width: 1
+                                border.color: rcLogEnabled ? cAccent : cBtnBorder
+                                Loader { anchors.fill: parent; active: rcLogEnabled; sourceComponent: usmCheckCanvasComp }
                             }
 
+                            Rectangle {
+                                anchors.right: parent.right; anchors.rightMargin: 24
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 38; height: 38; radius: 19; z: 2
+                                color: rowRcLogHelpMa.pressed ? cBtnPressed : (appRoot.helpTopic === "rc_log" ? cAccent : cBtnBg)
+                                border.color: appRoot.helpTopic === "rc_log" ? cAccent : cBtnBorder
+                                border.width: 1
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: "i"
+                                    color: appRoot.helpTopic === "rc_log" ? "#FFFFFF" : cTextSub
+                                    font.family: "HKMC_FONT_B"; font.pixelSize: 20
+                                }
+                            }
                             MouseArea {
                                 id: rowRcLogHelpMa
-                                anchors.left: parent.left; anchors.right: rowRcLogMa.left
-                                anchors.top: parent.top; anchors.bottom: parent.bottom
-                                onClicked: appRoot.selectHelp("rc_log")
+                                width: 84; anchors.right: parent.right
+                                anchors.top: parent.top; anchors.bottom: parent.bottom; z: 3
+                                onClicked: { playBeep(); appRoot.selectHelp("rc_log"); }
                             }
 
                             MouseArea {
                                 id: rowRcLogMa
-                                width: 168
-                                anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
+                                anchors.left: parent.left; anchors.right: parent.right; anchors.rightMargin: 84; anchors.top: parent.top; anchors.bottom: parent.bottom
                                 onClicked: {
                                     playBeep();
                                     runAction(
@@ -5145,89 +7326,202 @@ Rectangle {
                 color: cDivider
             }
 
-            // Right Climate Summary Panel
+            // Right Climate 3D Studio Stage & Summary Panel
             Item {
                 x: 951; y: 0; width: 589; height: parent.height
 
                 Column {
                     visible: appRoot.helpTopic === ""
-                    anchors.top: parent.top; anchors.topMargin: 18
+                    anchors.top: parent.top; anchors.topMargin: 12
                     anchors.left: parent.left; anchors.leftMargin: 32
                     anchors.right: parent.right; anchors.rightMargin: 32
-                    spacing: 12
+                    anchors.bottom: parent.bottom; anchors.bottomMargin: 12
+                    spacing: 10
 
-                    Text {
-                        text: tr("Climate Services Status")
-                        color: cTextStrong
-                        font.family: "HKMC_FONT_B"
-                        font.pixelSize: fs(26)
-                        height: 38; verticalAlignment: Text.AlignVCenter
-                    }
-
+                    // Live 3D Studio Stage: 5-Seat Cabin Thermal Map (stage_cabin.jpg, 640x360 -> 512x288)
                     Rectangle {
-                        width: parent.width; height: evFeatures ? 246 : 214; radius: 14
-                        color: cCardBg
-                        border.color: cDividerStrong
-                        border.width: 1
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: 512; height: 288; radius: 14
+                        color: "#0A0B0D"
+                        border.color: cDividerStrong; border.width: isDay ? 1 : 0
+                        clip: true
 
-                        Column {
+                        Image {
                             anchors.fill: parent
-                            anchors.leftMargin: 18; anchors.rightMargin: 18
-                            anchors.topMargin: 12; anchors.bottomMargin: 12
-                            spacing: 4
+                            source: "stage_cabin.jpg"
+                            fillMode: Image.PreserveAspectFit
+                            asynchronous: false
+                            visible: status === Image.Ready
+                        }
 
-                            Repeater {
-                                model: [
-                                    { k: tr("Ignition auto-heat"), v: autoHeatStatusLabel(), hi: (ahEnabled || ahVentIgn !== "off") },
-                                    { k: tr("Summer Vent-Only"), v: ventOnlyModeLabel(rcVentOnly), hi: rcVentOnly !== "off" },
-                                    { k: tr("Air intake"), v: recircModeLabel(rcRecirc), hi: rcRecirc !== "stock" },
-                                    { k: tr("Remote seat heat"), v: seatLevelLabel(rcSeats), hi: rcSeats !== "off" },
-                                    { k: tr("Remote seat vent"), v: seatLevelLabel(rcSeatsVent), hi: rcSeatsVent !== "off" },
-                                    { ev: true, k: tr("Climatization time"), v: (rcMinMin === rcMaxMin) ? formatRcMin(rcMinMin) : (formatRcMin(rcMinMin) + " – " + formatRcMin(rcMaxMin)), hi: (rcMinMin !== 15 || rcMaxMin !== 15) },
-                                    { k: tr("Remote climate log"), v: rcLogEnabled ? tr("ON") : tr("Off"), hi: rcLogEnabled }
-                                ].filter(function(o) { return evFeatures || !o.ev; })
-                                delegate: Row {
-                                    width: parent ? parent.width : 0
-                                    Text {
-                                        width: parent.width * 0.56
-                                        text: modelData.k
-                                        color: cTextSub
-                                        font.family: "HKMC_FONT_R"; font.pixelSize: fs(20); fontSizeMode: Text.HorizontalFit; minimumPixelSize: 17; height: 28; verticalAlignment: Text.AlignVCenter
-                                        elide: Text.ElideRight
+                        Canvas {
+                            id: cabinStageCanvas
+                            anchors.fill: parent
+                            antialiasing: true
+                            property string stWhl: appRoot.ahWheel
+                            property string stDrv: appRoot.ahDrv
+                            property string stPas: appRoot.ahPas
+                            property string stRl: appRoot.ahRl
+                            property string stRr: appRoot.ahRr
+                            property string stVentIgn: appRoot.ahVentIgn
+                            property string stRcVent: appRoot.rcVentOnly
+                            property string stRcSeats: appRoot.rcSeats
+                            property string stRcSeatsVent: appRoot.rcSeatsVent
+                            property string stAccent: appRoot.cAccent
+                            onStWhlChanged: requestPaint()
+                            onStDrvChanged: requestPaint()
+                            onStPasChanged: requestPaint()
+                            onStRlChanged: requestPaint()
+                            onStRrChanged: requestPaint()
+                            onStVentIgnChanged: requestPaint()
+                            onStRcVentChanged: requestPaint()
+                            onStRcSeatsChanged: requestPaint()
+                            onStRcSeatsVentChanged: requestPaint()
+                            onStAccentChanged: requestPaint()
+                            Component.onCompleted: requestPaint()
+
+                            onPaint: {
+                                var ctx = getContext("2d");
+                                var W = width, H = height;
+                                ctx.clearRect(0, 0, W, H);
+
+                                function glow(nx, ny, r, c0, c1) {
+                                    var x = W * nx / 640, y = H * ny / 360;
+                                    var g = ctx.createRadialGradient(x, y, 2, x, y, r);
+                                    g.addColorStop(0.0, c0);
+                                    g.addColorStop(0.55, c1);
+                                    g.addColorStop(1.0, "rgba(0,0,0,0)");
+                                    ctx.fillStyle = g;
+                                    ctx.beginPath();
+                                    ctx.arc(x, y, r, 0, Math.PI * 2);
+                                    ctx.fill();
+                                }
+
+                                // Steering wheel rim (377/640, 95/360)
+                                if (stWhl !== "off") {
+                                    glow(377, 95, 34, "rgba(255, 161, 20, 0.70)", "rgba(255, 161, 20, 0.24)");
+                                }
+
+                                // Seats: warm amber #FF8A00 (auto/always/heat), emerald-teal #12D1B4 (door/vent)
+                                function seatGlow(nx, ny, mode, radius) {
+                                    if (mode === "door") {
+                                        glow(nx, ny, radius, "rgba(18, 209, 180, 0.68)", "rgba(18, 209, 180, 0.22)");
+                                    } else if (mode !== "off") {
+                                        glow(nx, ny, radius, "rgba(255, 138, 0, 0.70)", "rgba(255, 138, 0, 0.24)");
+                                    } else if (stRcSeats !== "off") {
+                                        glow(nx, ny, radius * 0.85, "rgba(255, 138, 0, 0.45)", "rgba(255, 138, 0, 0.14)");
+                                    } else if (stRcSeatsVent !== "off") {
+                                        glow(nx, ny, radius * 0.85, "rgba(18, 209, 180, 0.45)", "rgba(18, 209, 180, 0.14)");
                                     }
-                                    Text {
-                                        width: parent.width * 0.44
-                                        horizontalAlignment: Text.AlignRight
-                                        text: modelData.v
-                                        color: modelData.hi ? cAccent : cTextStrong
-                                        font.family: modelData.hi ? "HKMC_FONT_B" : "HKMC_FONT_R"
-                                        font.pixelSize: fs(20); height: 28; verticalAlignment: Text.AlignVCenter
-                                        fontSizeMode: Text.HorizontalFit; minimumPixelSize: 17; elide: Text.ElideRight
+                                }
+                                seatGlow(318, 145, stDrv, 44);
+                                seatGlow(418, 214, stPas, 44);
+                                seatGlow(216, 184, stRl, 38);
+                                seatGlow(276, 250, stRr, 38);
+
+                                // Fresh-air ventilation streamlines from dash vent (454,114) to cabin (388,158)
+                                if (stRcVent !== "off" || stVentIgn !== "off") {
+                                    var x0 = W * 454 / 640, y0 = H * 114 / 360;
+                                    var x1 = W * 388 / 640, y1 = H * 158 / 360;
+                                    ctx.strokeStyle = stAccent;
+                                    ctx.lineCap = "round";
+                                    for (var k = -1; k <= 1; k++) {
+                                        ctx.globalAlpha = (k === 0) ? 0.72 : 0.45;
+                                        ctx.lineWidth = (k === 0) ? 2.4 : 1.6;
+                                        ctx.beginPath();
+                                        ctx.moveTo(x0 + k * 7, y0 + k * 5);
+                                        ctx.quadraticCurveTo((x0 + x1) * 0.5 + k * 10, (y0 + y1) * 0.5 - 10 + k * 6, x1 + k * 12, y1 + k * 8);
+                                        ctx.stroke();
                                     }
+                                    ctx.globalAlpha = 1.0;
                                 }
                             }
                         }
                     }
 
-                    Text {
+                    // Compact hairline Climate Services Status readout
+                    Flickable {
                         width: parent.width
-                        text: appRoot.climateSubTab === 0
-                              ? tr("Ignition auto-heat triggers once per cold startup based on outside temperature and live door boarding without overriding manual changes.")
-                              : tr("Smart Vent-Only flushes hot summer cabin air with fresh outside air (A/C & PTC off) on mild %1 starts while keeping Max Cooling (LO) A/C and winter heating active.", brandConnect)
-                        color: cText
-                        font.family: "HKMC_FONT_R"
-                        font.pixelSize: fs(20)
-                        lineHeightMode: Text.FixedHeight; lineHeight: 28
-                        wrapMode: Text.WordWrap
-                    }
+                        height: parent.height - 298
+                        contentWidth: width
+                        contentHeight: tab1InfoCol.height
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
 
-                    Text {
-                        width: parent.width
-                        text: tr("Tip: Tap any setting name on the left for a detailed option guide.")
-                        color: cTextSub
-                        font.family: "HKMC_FONT_R"
-                        font.pixelSize: fs(18)
-                        wrapMode: Text.WordWrap
+                        Column {
+                            id: tab1InfoCol
+                            width: parent.width
+                            spacing: 6
+
+                            Text {
+                                text: tr("Climate Services Status")
+                                color: cTextStrong
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(21)
+                                height: 28; verticalAlignment: Text.AlignVCenter
+                            }
+
+                            Column {
+                                width: parent.width
+                                spacing: 0
+
+                                Repeater {
+                                    model: [
+                                        { k: tr("Ignition auto-heat"), v: autoHeatStatusLabel(), hi: (ahEnabled || ahVentIgn !== "off") },
+                                        { k: tr("Summer Vent-Only"), v: ventOnlyModeLabel(rcVentOnly), hi: rcVentOnly !== "off" },
+                                        { k: tr("Air intake"), v: recircModeLabel(rcRecirc), hi: rcRecirc !== "stock" },
+                                        { k: tr("Remote seat heat"), v: seatLevelLabel(rcSeats), hi: rcSeats !== "off" },
+                                        { k: tr("Remote seat vent"), v: seatLevelLabel(rcSeatsVent), hi: rcSeatsVent !== "off" },
+                                        { ev: true, k: tr("Climatization time"), v: (rcMinMin === rcMaxMin) ? formatRcMin(rcMinMin) : (formatRcMin(rcMinMin) + " – " + formatRcMin(rcMaxMin)), hi: (rcMinMin !== 15 || rcMaxMin !== 15) },
+                                        { k: tr("Remote climate log"), v: rcLogEnabled ? tr("ON") : tr("Off"), hi: rcLogEnabled }
+                                    ].filter(function(o) { return evFeatures || !o.ev; })
+                                    delegate: Item {
+                                        width: parent ? parent.width : 0
+                                        height: 25
+                                        Row {
+                                            anchors.fill: parent
+                                            Text {
+                                                width: parent.width * 0.56
+                                                text: modelData.k
+                                                color: cTextSub
+                                                font.family: "HKMC_FONT_R"; font.pixelSize: fs(17); fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14; height: 24; verticalAlignment: Text.AlignVCenter
+                                                elide: Text.ElideRight
+                                            }
+                                            Text {
+                                                width: parent.width * 0.44
+                                                horizontalAlignment: Text.AlignRight
+                                                text: modelData.v
+                                                color: modelData.hi ? cAccent : cTextStrong
+                                                font.family: "HKMC_FONT_R"
+                                                font.pixelSize: fs(17); height: 24; verticalAlignment: Text.AlignVCenter
+                                                fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14; elide: Text.ElideRight
+                                            }
+                                        }
+                                        Rectangle { anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right; height: 1; color: cDivider }
+                                    }
+                                }
+                            }
+
+                            Text {
+                                width: parent.width
+                                text: appRoot.climateSubTab === 0
+                                      ? tr("Ignition auto-heat triggers once per cold startup based on outside temperature and live door boarding without overriding manual changes.")
+                                      : tr("Smart Vent-Only flushes hot summer cabin air with fresh outside air (A/C & PTC off) on mild %1 starts while keeping Max Cooling (LO) A/C and winter heating active.", brandConnect)
+                                color: cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(17)
+                                wrapMode: Text.WordWrap
+                            }
+
+                            Text {
+                                width: parent.width
+                                text: tr("Tip: Tap any setting name on the left for a detailed option guide.")
+                                color: cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(17)
+                                wrapMode: Text.WordWrap
+                            }
+                        }
                     }
                 }
 
@@ -5244,7 +7538,7 @@ Rectangle {
         // TAB 2: VEHICLE & CONTROLS (Pre-conditioning, Star Buttons, SLI, Status Bar)
         // =====================================================================
         Item {
-            visible: appRoot.currentTab === 2 && !drivesShown
+            visible: appRoot.currentTab === 2 && !drivesShown && !ddOpen
             anchors.fill: parent
 
             Flickable {
@@ -5258,20 +7552,42 @@ Rectangle {
                     id: tab1Col
                     width: 950
 
-                    // Row 1: Manual Battery Pre-conditioning
+                    // Row 1: Manual Battery Pre-conditioning + Max Duration (30 / 45 / 60 min) (#109)
                     Rectangle {
                         visible: evFeatures
-                        width: parent.width; height: 112
+                        width: parent.width; height: 174
                         color: appRoot.helpTopic === "precond" ? cRailActiveBg : ((rowPcHelpMa.pressed || rowPcMa.pressed) ? cRowPressed : "transparent")
                         Rectangle { visible: appRoot.helpTopic === "precond"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
 
+                        MouseArea {
+                            id: rowPcHelpMa
+                            anchors.fill: parent
+                            onClicked: { playBeep(); appRoot.selectHelp("precond"); }
+                        }
+
+                        Rectangle {
+                            anchors.right: parent.right; anchors.rightMargin: 24
+                            anchors.top: parent.top; anchors.topMargin: 31
+                            width: 38; height: 38; radius: 19
+                            color: rowPcHelpMa.pressed ? cBtnPressed : (appRoot.helpTopic === "precond" ? cAccent : cBtnBg)
+                            border.color: appRoot.helpTopic === "precond" ? cAccent : cBtnBorder
+                            border.width: 1
+                            Text {
+                                anchors.centerIn: parent; text: "i"
+                                color: appRoot.helpTopic === "precond" ? "#FFFFFF" : cTextSub
+                                font.family: "HKMC_FONT_B"; font.pixelSize: 20
+                            }
+                        }
+
                         Column {
-                            anchors.verticalCenter: parent.verticalCenter
-                            anchors.left: parent.left; anchors.leftMargin: 36
-                            anchors.right: pcSwitch.left; anchors.rightMargin: 24
+                            anchors.top: parent.top; anchors.topMargin: 16
+                            anchors.left: pcSwitch.right; anchors.leftMargin: 20
+                            anchors.right: parent.right; anchors.rightMargin: 88
                             spacing: 4
 
                             Text {
+                                width: parent.width; elide: Text.ElideRight
+                                fontSizeMode: Text.HorizontalFit; minimumPixelSize: fs(20)
                                 text: tr("Manual Battery Pre-conditioning")
                                 color: cTextStrong
                                 font.family: "HKMC_FONT_R"
@@ -5295,37 +7611,19 @@ Rectangle {
 
                         Rectangle {
                             id: pcSwitch
-                            anchors.right: parent.right; anchors.rightMargin: 36
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 104; height: 50; radius: 25
+                            anchors.left: parent.left; anchors.leftMargin: 28
+                            anchors.top: parent.top; anchors.topMargin: 30
+                            width: 40; height: 40; radius: 8
                             color: precondRunning ? cWarn : cSwitchOff
-
-                            Rectangle {
-                                width: 40; height: 40; radius: 20
-                                y: 5
-                                x: precondRunning ? 59 : 5
-                                color: "#FFFFFF"
-                                Behavior on x { NumberAnimation { duration: 150 } }
-                            }
-                        }
-
-                        Rectangle {
-                            anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                            anchors.leftMargin: 32; anchors.rightMargin: 32
-                            height: 1; color: cDivider
-                        }
-
-                        MouseArea {
-                            id: rowPcHelpMa
-                            anchors.left: parent.left; anchors.right: rowPcMa.left
-                            anchors.top: parent.top; anchors.bottom: parent.bottom
-                            onClicked: appRoot.selectHelp("precond")
+                            border.width: 1
+                            border.color: precondRunning ? cWarn : cBtnBorder
+                            Loader { anchors.fill: parent; active: precondRunning; sourceComponent: usmCheckCanvasComp }
                         }
 
                         MouseArea {
                             id: rowPcMa
-                            width: 168
-                            anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
+                            height: 104
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.rightMargin: 84; anchors.top: parent.top
                             onClicked: {
                                 playBeep();
                                 if (precondRunning) {
@@ -5343,11 +7641,328 @@ Rectangle {
                                 }
                             }
                         }
+
+                        Row {
+                            anchors.bottom: parent.bottom; anchors.bottomMargin: 16
+                            anchors.left: parent.left; anchors.leftMargin: 36
+                            spacing: 12
+
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: tr("Max duration")
+                                color: cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(20)
+                            }
+
+                            Repeater {
+                                model: [
+                                    { val: 30, label: tr("30 min") },
+                                    { val: 45, label: tr("45 min") },
+                                    { val: 60, label: tr("60 min") }
+                                ]
+                                delegate: Rectangle {
+                                    width: 118; height: 46; radius: 10
+                                    property bool sel: appRoot.precondMaxMin === modelData.val
+                                    color: sel ? cAccent : (pcDurMa.pressed ? cBtnPressed : cBtnBg)
+                                    border.color: sel ? cAccent : cBtnBorder
+                                    border.width: 1
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: modelData.label
+                                        color: parent.sel ? "#FFFFFF" : cText
+                                        font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                        font.pixelSize: fs(20)
+                                        width: parent.width - 12; height: parent.height
+                                        horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                        fontSizeMode: Text.HorizontalFit; minimumPixelSize: 16
+                                    }
+                                    MouseArea {
+                                        id: pcDurMa; anchors.fill: parent
+                                        onClicked: {
+                                            playBeep();
+                                            appRoot.selectHelp("precond");
+                                            runAction(
+                                                tr("Updating preconditioning duration..."),
+                                                "/api/precond/max-min", "extra=" + modelData.val
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                            anchors.leftMargin: 32; anchors.rightMargin: 32
+                            height: 1; color: cDivider
+                        }
+                    }
+
+                    // Row 1b: Auto Preconditioning (Google Maps / Apple Maps) + Min SoC selector
+                    Rectangle {
+                        visible: evFeatures
+                        width: parent.width; height: 184
+                        color: appRoot.helpTopic === "auto_precond" ? cRailActiveBg : ((rowPcAutoHelpMa.pressed || rowPcAutoMa.pressed) ? cRowPressed : "transparent")
+                        Rectangle { visible: appRoot.helpTopic === "auto_precond"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+
+                        MouseArea {
+                            id: rowPcAutoHelpMa
+                            anchors.fill: parent
+                            onClicked: { playBeep(); appRoot.selectHelp("auto_precond"); }
+                        }
+
+                        Rectangle {
+                            anchors.right: parent.right; anchors.rightMargin: 24
+                            anchors.top: parent.top; anchors.topMargin: 29
+                            width: 38; height: 38; radius: 19
+                            color: rowPcAutoHelpMa.pressed ? cBtnPressed : (appRoot.helpTopic === "auto_precond" ? cAccent : cBtnBg)
+                            border.color: appRoot.helpTopic === "auto_precond" ? cAccent : cBtnBorder
+                            border.width: 1
+                            Text {
+                                anchors.centerIn: parent; text: "i"
+                                color: appRoot.helpTopic === "auto_precond" ? "#FFFFFF" : cTextSub
+                                font.family: "HKMC_FONT_B"; font.pixelSize: 20
+                            }
+                        }
+
+                        Column {
+                            anchors.top: parent.top; anchors.topMargin: 16
+                            anchors.left: pcAutoSwitch.right; anchors.leftMargin: 20
+                            anchors.right: parent.right; anchors.rightMargin: 88
+                            spacing: 4
+
+                            Text {
+                                text: tr("Auto Preconditioning (Google / Apple Maps)")
+                                color: cTextStrong
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: 31
+                                height: 40; verticalAlignment: Text.AlignVCenter
+                                fontSizeMode: Text.HorizontalFit; minimumPixelSize: fs(20)
+                                elide: Text.ElideRight; width: parent.width
+                            }
+                            Text {
+                                text: precondAuto
+                                      ? tr("Enabled — heats automatically on routes to >= 50 kW DC chargers (< 20 °C, >= %1% SoC)", precondMinSoc)
+                                      : tr("Off — start battery heating manually or via built-in Navigation")
+                                color: precondAuto ? cAccent : cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(21)
+                                elide: Text.ElideRight
+                                width: parent.width
+                                height: 34; verticalAlignment: Text.AlignVCenter
+                                fontSizeMode: Text.HorizontalFit
+                                minimumPixelSize: 16
+                            }
+                        }
+
+                        Rectangle {
+                            id: pcAutoSwitch
+                            anchors.left: parent.left; anchors.leftMargin: 28
+                            anchors.top: parent.top; anchors.topMargin: 28
+                            width: 40; height: 40; radius: 8
+                            color: precondAuto ? cAccent : cSwitchOff
+                            border.width: 1
+                            border.color: precondAuto ? cAccent : cBtnBorder
+                            Loader { anchors.fill: parent; active: precondAuto; sourceComponent: usmCheckCanvasComp }
+                        }
+
+                        MouseArea {
+                            id: rowPcAutoMa
+                            height: 106
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.rightMargin: 84; anchors.top: parent.top
+                            onClicked: {
+                                playBeep();
+                                runAction(
+                                    tr("Updating auto preconditioning..."),
+                                    "/api/precond/auto", "extra=" + (precondAuto ? "off" : "on")
+                                );
+                            }
+                        }
+
+                        // Compact Min SoC selector pills (15% / 17% / 20% / 25% / 30%)
+                        Row {
+                            anchors.bottom: parent.bottom; anchors.bottomMargin: 18
+                            anchors.left: parent.left; anchors.leftMargin: 36
+                            anchors.right: parent.right; anchors.rightMargin: 36
+                            spacing: 12
+
+                            Text {
+                                id: pcMinSocLbl
+                                text: tr("Min SoC (%1%)", precondMinSoc)
+                                color: cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(21)
+                                height: 52; verticalAlignment: Text.AlignVCenter
+                                width: 170
+                                fontSizeMode: Text.HorizontalFit; minimumPixelSize: 16
+                                elide: Text.ElideRight
+                            }
+
+                            Repeater {
+                                model: [17, 20]
+                                delegate: Rectangle {
+                                    property bool sel: appRoot.precondMinSoc === modelData
+                                    width: Math.floor((parent.width - pcMinSocLbl.width - 12 * 2) / 2)
+                                    height: 52; radius: 10
+                                    color: sel ? cAccent : (pcSocMa.pressed ? cBtnPressed : cBtnBg)
+                                    border.width: sel ? 0 : 1
+                                    border.color: cBtnBorder
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: modelData + "%"
+                                        color: sel ? "#FFFFFF" : cTextStrong
+                                        font.family: "HKMC_FONT_R"
+                                        font.pixelSize: fs(22)
+                                    }
+                                    MouseArea {
+                                        id: pcSocMa; anchors.fill: parent
+                                        onClicked: {
+                                            playBeep();
+                                            appRoot.selectHelp("auto_precond");
+                                            runAction(
+                                                tr("Updating minimum SoC..."),
+                                                "/api/precond/min-soc", "extra=" + modelData
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                            anchors.leftMargin: 32; anchors.rightMargin: 32
+                            height: 1; color: cDivider
+                        }
+                    }
+
+                    // Row 1c: Local Start / Stop Charge (experimental, EV-only) (#171)
+                    Rectangle {
+                        visible: evFeatures
+                        width: parent.width; height: 112
+                        color: appRoot.helpTopic === "charge_control" ? cRailActiveBg : (chgHelpMa.pressed ? cRowPressed : "transparent")
+                        Rectangle { visible: appRoot.helpTopic === "charge_control"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                        MouseArea { id: chgHelpMa; anchors.fill: parent; onClicked: { playBeep(); appRoot.selectHelp("charge_control"); } }
+
+                        Column {
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: parent.left; anchors.leftMargin: 36
+                            anchors.right: chgBtnsRow.left; anchors.rightMargin: 16
+                            spacing: 4
+
+                            Text {
+                                id: chgTitleMeasure
+                                visible: false
+                                text: chgTitleTxt.text
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: 30
+                            }
+                            Row {
+                                width: parent.width; height: 40; spacing: 10
+                                Text {
+                                    id: chgTitleTxt
+                                    width: Math.min(Math.ceil(chgTitleMeasure.implicitWidth) + 2, parent.width - chgBetaBadge.width - 10)
+                                    elide: Text.ElideRight
+                                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: fs(20)
+                                    text: tr("Charging Control")
+                                    color: cTextStrong
+                                    font.family: "HKMC_FONT_R"
+                                    font.pixelSize: 30
+                                    height: 40; verticalAlignment: Text.AlignVCenter
+                                }
+                                Rectangle {
+                                    id: chgBetaBadge
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: chgBetaTxt.implicitWidth + 16; height: 24; radius: 6
+                                    color: cWarnBg; border.width: 1; border.color: cWarn
+                                    Text {
+                                        id: chgBetaTxt
+                                        anchors.centerIn: parent
+                                        text: "BETA"
+                                        color: cWarn
+                                        font.family: "HKMC_FONT_B"; font.pixelSize: 14
+                                    }
+                                }
+                            }
+                            Text {
+                                text: tr("Start or stop a plugged-in charge session over CAN")
+                                color: cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(20)
+                                elide: Text.ElideRight
+                                width: parent.width
+                                height: 32; verticalAlignment: Text.AlignVCenter
+                                fontSizeMode: Text.HorizontalFit; minimumPixelSize: 16
+                            }
+                        }
+
+                        Row {
+                            id: chgBtnsRow
+                            anchors.right: parent.right; anchors.rightMargin: 32
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 10
+
+                            Rectangle {
+                                width: 158; height: 52; radius: 10
+                                color: chgStartMa.pressed ? cBtnPressed : cBtnBg
+                                border.color: chgStartMa.pressed ? cAccent : cBtnBorder
+                                border.width: 1
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: tr("Start charge")
+                                    color: cTextStrong
+                                    font.family: "HKMC_FONT_R"; font.pixelSize: fs(20)
+                                    width: parent.width - 14; height: parent.height
+                                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: 16
+                                }
+                                MouseArea {
+                                    id: chgStartMa; anchors.fill: parent
+                                    onClicked: {
+                                        playBeep();
+                                        appRoot.selectHelp("charge_control");
+                                        runAction(tr("Sending start-charge command..."), "/api/charge/start", "");
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                width: 158; height: 52; radius: 10
+                                color: chgStopMa.pressed ? cWarn : cWarnBg
+                                border.color: cWarn
+                                border.width: 1
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: tr("Stop charge")
+                                    color: chgStopMa.pressed ? "#FFFFFF" : cWarn
+                                    font.family: "HKMC_FONT_B"; font.pixelSize: fs(20)
+                                    width: parent.width - 14; height: parent.height
+                                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: 16
+                                }
+                                MouseArea {
+                                    id: chgStopMa; anchors.fill: parent
+                                    onClicked: {
+                                        playBeep();
+                                        appRoot.selectHelp("charge_control");
+                                        runAction(tr("Sending stop-charge command..."), "/api/charge/stop", "");
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                            anchors.leftMargin: 32; anchors.rightMargin: 32
+                            height: 1; color: cDivider
+                        }
                     }
 
                     // Row 4a: Physical Console Star (★) Button Remap
                     Rectangle {
-                        width: parent.width; height: 126
+                        width: parent.width; height: 178
                         color: appRoot.helpTopic === "star_console" ? cRailActiveBg : (starConsHelpMa.pressed ? cRowPressed : "transparent")
                         Rectangle { visible: appRoot.helpTopic === "star_console"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
                         MouseArea { id: starConsHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("star_console") }
@@ -5378,47 +7993,61 @@ Rectangle {
                             }
                         }
 
-                        Row {
+                        Column {
                             anchors.bottom: parent.bottom; anchors.bottomMargin: 14
                             anchors.left: parent.left; anchors.leftMargin: 36
                             spacing: 8
 
-                            Repeater {
-                                model: [
-                                    { val: "off",     label: tr("Off"),           w: 96 },
-                                    { val: "control", label: "App",           w: 112 },
-                                    { val: "carplay", label: "CarPlay / AA",  w: 184 },
-                                    { val: "precond", label: tr("Pre-cond."), w: 156 },
-                                    { val: "sli",     label: "SLI / ISLA",    w: 152 },
-                                    { val: "script",  label: tr("Script"),    w: 126 }
-                                ].filter(function(o) { return evFeatures || o.val !== "precond"; })
-                                delegate: Rectangle {
-                                    width: modelData.w; height: 48; radius: 10
-                                    property bool sel: appRoot.starKeyMode === modelData.val
-                                    color: sel ? cAccent : (starMa.pressed ? cBtnPressed : cBtnBg)
-                                    border.color: sel ? cAccent : cBtnBorder
-                                    border.width: 1
-                                    Text {
-                                        anchors.centerIn: parent
-                                        text: modelData.label
-                                        color: parent.sel ? "#FFFFFF" : cText
-                                        font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
-                                        font.pixelSize: fs(20)
-                                        width: parent.width - 16
-                                        height: parent.height
-                                        horizontalAlignment: Text.AlignHCenter
-                                        verticalAlignment: Text.AlignVCenter
-                                        fontSizeMode: Text.HorizontalFit
-                                        minimumPixelSize: 17
+                            Row {
+                                spacing: 8
+                                Repeater {
+                                    model: hwKeyRow1()
+                                    delegate: Rectangle {
+                                        width: modelData.w; height: 46; radius: 10
+                                        property bool sel: appRoot.starKeyMode === modelData.val
+                                        color: sel ? cAccent : (starMa1.pressed ? cBtnPressed : cBtnBg)
+                                        border.color: sel ? cAccent : cBtnBorder
+                                        border.width: 1
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: modelData.label
+                                            color: parent.sel ? "#FFFFFF" : cText
+                                            font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                            font.pixelSize: fs(20)
+                                            width: parent.width - 14; height: parent.height
+                                            horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 16
+                                        }
+                                        MouseArea {
+                                            id: starMa1; anchors.fill: parent
+                                            onClicked: { playBeep(); runAction(tr("Configuring Star button..."), "/api/starkey/mode", "extra=" + modelData.val); }
+                                        }
                                     }
-                                    MouseArea {
-                                        id: starMa; anchors.fill: parent
-                                        onClicked: {
-                                            playBeep();
-                                            runAction(
-                                                tr("Configuring Star button..."),
-                                                "/api/starkey/mode", "extra=" + modelData.val
-                                            );
+                                }
+                            }
+                            Row {
+                                spacing: 8
+                                Repeater {
+                                    model: hwKeyRow2()
+                                    delegate: Rectangle {
+                                        width: modelData.w; height: 46; radius: 10
+                                        property bool sel: appRoot.starKeyMode === modelData.val
+                                        color: sel ? cAccent : (starMa2.pressed ? cBtnPressed : cBtnBg)
+                                        border.color: sel ? cAccent : cBtnBorder
+                                        border.width: 1
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: modelData.label
+                                            color: parent.sel ? "#FFFFFF" : cText
+                                            font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                            font.pixelSize: fs(20)
+                                            width: parent.width - 14; height: parent.height
+                                            horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 16
+                                        }
+                                        MouseArea {
+                                            id: starMa2; anchors.fill: parent
+                                            onClicked: { playBeep(); runAction(tr("Configuring Star button..."), "/api/starkey/mode", "extra=" + modelData.val); }
                                         }
                                     }
                                 }
@@ -5434,7 +8063,7 @@ Rectangle {
 
                     // Row 4b: Steering-Wheel Star (★) Button Remap
                     Rectangle {
-                        width: parent.width; height: 126
+                        width: parent.width; height: 178
                         color: appRoot.helpTopic === "star_wheel" ? cRailActiveBg : (starWheelHelpMa.pressed ? cRowPressed : "transparent")
                         Rectangle { visible: appRoot.helpTopic === "star_wheel"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
                         MouseArea { id: starWheelHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("star_wheel") }
@@ -5465,47 +8094,61 @@ Rectangle {
                             }
                         }
 
-                        Row {
+                        Column {
                             anchors.bottom: parent.bottom; anchors.bottomMargin: 14
                             anchors.left: parent.left; anchors.leftMargin: 36
                             spacing: 8
 
-                            Repeater {
-                                model: [
-                                    { val: "off",     label: tr("Off"),           w: 96 },
-                                    { val: "control", label: "App",           w: 112 },
-                                    { val: "carplay", label: "CarPlay / AA",  w: 184 },
-                                    { val: "precond", label: tr("Pre-cond."), w: 156 },
-                                    { val: "sli",     label: "SLI / ISLA",    w: 152 },
-                                    { val: "script",  label: tr("Script"),    w: 126 }
-                                ].filter(function(o) { return evFeatures || o.val !== "precond"; })
-                                delegate: Rectangle {
-                                    width: modelData.w; height: 48; radius: 10
-                                    property bool sel: appRoot.wheelKeyMode === modelData.val
-                                    color: sel ? cAccent : (wheelStarMa.pressed ? cBtnPressed : cBtnBg)
-                                    border.color: sel ? cAccent : cBtnBorder
-                                    border.width: 1
-                                    Text {
-                                        anchors.centerIn: parent
-                                        text: modelData.label
-                                        color: parent.sel ? "#FFFFFF" : cText
-                                        font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
-                                        font.pixelSize: fs(20)
-                                        width: parent.width - 16
-                                        height: parent.height
-                                        horizontalAlignment: Text.AlignHCenter
-                                        verticalAlignment: Text.AlignVCenter
-                                        fontSizeMode: Text.HorizontalFit
-                                        minimumPixelSize: 17
+                            Row {
+                                spacing: 8
+                                Repeater {
+                                    model: hwKeyRow1()
+                                    delegate: Rectangle {
+                                        width: modelData.w; height: 46; radius: 10
+                                        property bool sel: appRoot.wheelKeyMode === modelData.val
+                                        color: sel ? cAccent : (wheelStarMa1.pressed ? cBtnPressed : cBtnBg)
+                                        border.color: sel ? cAccent : cBtnBorder
+                                        border.width: 1
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: modelData.label
+                                            color: parent.sel ? "#FFFFFF" : cText
+                                            font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                            font.pixelSize: fs(20)
+                                            width: parent.width - 14; height: parent.height
+                                            horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 16
+                                        }
+                                        MouseArea {
+                                            id: wheelStarMa1; anchors.fill: parent
+                                            onClicked: { playBeep(); runAction(tr("Configuring Star button..."), "/api/starkey/wheel", "extra=" + modelData.val); }
+                                        }
                                     }
-                                    MouseArea {
-                                        id: wheelStarMa; anchors.fill: parent
-                                        onClicked: {
-                                            playBeep();
-                                            runAction(
-                                                tr("Configuring Star button..."),
-                                                "/api/starkey/wheel", "extra=" + modelData.val
-                                            );
+                                }
+                            }
+                            Row {
+                                spacing: 8
+                                Repeater {
+                                    model: hwKeyRow2()
+                                    delegate: Rectangle {
+                                        width: modelData.w; height: 46; radius: 10
+                                        property bool sel: appRoot.wheelKeyMode === modelData.val
+                                        color: sel ? cAccent : (wheelStarMa2.pressed ? cBtnPressed : cBtnBg)
+                                        border.color: sel ? cAccent : cBtnBorder
+                                        border.width: 1
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: modelData.label
+                                            color: parent.sel ? "#FFFFFF" : cText
+                                            font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                            font.pixelSize: fs(20)
+                                            width: parent.width - 14; height: parent.height
+                                            horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 16
+                                        }
+                                        MouseArea {
+                                            id: wheelStarMa2; anchors.fill: parent
+                                            onClicked: { playBeep(); runAction(tr("Configuring Star button..."), "/api/starkey/wheel", "extra=" + modelData.val); }
                                         }
                                     }
                                 }
@@ -5519,6 +8162,691 @@ Rectangle {
                         }
                     }
 
+                    // Row 4d: Console MAP Button Remap (#81)
+                    Rectangle {
+                        width: parent.width; height: 178
+                        color: appRoot.helpTopic === "map_key" ? cRailActiveBg : (mapKeyHelpMa.pressed ? cRowPressed : "transparent")
+                        Rectangle { visible: appRoot.helpTopic === "map_key"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                        MouseArea { id: mapKeyHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("map_key") }
+
+                        Row {
+                            anchors.top: parent.top; anchors.topMargin: 14
+                            anchors.left: parent.left; anchors.leftMargin: 36
+                            anchors.right: parent.right; anchors.rightMargin: 32
+                            spacing: 14
+
+                            Text {
+                                id: mapKeyTitle
+                                text: tr("Console MAP Button")
+                                color: cTextStrong
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: 29
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: parent.width - mapKeyTitle.width - 14
+                                text: hwKeyDesc(mapKeyMode, true)
+                                color: mapKeyMode !== "off" ? cAccent : cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(19)
+                                fontSizeMode: Text.HorizontalFit
+                                minimumPixelSize: 17
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        Column {
+                            anchors.bottom: parent.bottom; anchors.bottomMargin: 14
+                            anchors.left: parent.left; anchors.leftMargin: 36
+                            spacing: 8
+
+                            Row {
+                                spacing: 8
+                                Repeater {
+                                    model: hwKeyRow1()
+                                    delegate: Rectangle {
+                                        width: modelData.w; height: 46; radius: 10
+                                        property bool sel: appRoot.mapKeyMode === modelData.val
+                                        color: sel ? cAccent : (mapKeyMa1.pressed ? cBtnPressed : cBtnBg)
+                                        border.color: sel ? cAccent : cBtnBorder
+                                        border.width: 1
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: modelData.label
+                                            color: parent.sel ? "#FFFFFF" : cText
+                                            font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                            font.pixelSize: fs(20)
+                                            width: parent.width - 14; height: parent.height
+                                            horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 16
+                                        }
+                                        MouseArea {
+                                            id: mapKeyMa1; anchors.fill: parent
+                                            onClicked: { playBeep(); runAction(tr("Configuring button..."), "/api/starkey/map", "extra=" + modelData.val); }
+                                        }
+                                    }
+                                }
+                            }
+                            Row {
+                                spacing: 8
+                                Repeater {
+                                    model: hwKeyRow2()
+                                    delegate: Rectangle {
+                                        width: modelData.w; height: 46; radius: 10
+                                        property bool sel: appRoot.mapKeyMode === modelData.val
+                                        color: sel ? cAccent : (mapKeyMa2.pressed ? cBtnPressed : cBtnBg)
+                                        border.color: sel ? cAccent : cBtnBorder
+                                        border.width: 1
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: modelData.label
+                                            color: parent.sel ? "#FFFFFF" : cText
+                                            font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                            font.pixelSize: fs(20)
+                                            width: parent.width - 14; height: parent.height
+                                            horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 16
+                                        }
+                                        MouseArea {
+                                            id: mapKeyMa2; anchors.fill: parent
+                                            onClicked: { playBeep(); runAction(tr("Configuring button..."), "/api/starkey/map", "extra=" + modelData.val); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                            anchors.leftMargin: 32; anchors.rightMargin: 32
+                            height: 1; color: cDivider
+                        }
+                    }
+
+                    // Row 4d2: Console NAV Button Remap (#81)
+                    Rectangle {
+                        width: parent.width; height: 178
+                        color: appRoot.helpTopic === "nav_key" ? cRailActiveBg : (navKeyHelpMa.pressed ? cRowPressed : "transparent")
+                        Rectangle { visible: appRoot.helpTopic === "nav_key"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                        MouseArea { id: navKeyHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("nav_key") }
+
+                        Row {
+                            anchors.top: parent.top; anchors.topMargin: 14
+                            anchors.left: parent.left; anchors.leftMargin: 36
+                            anchors.right: parent.right; anchors.rightMargin: 32
+                            spacing: 14
+
+                            Text {
+                                id: navKeyTitle
+                                text: tr("Console NAV Button")
+                                color: cTextStrong
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: 29
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: parent.width - navKeyTitle.width - 14
+                                text: hwKeyDesc(navKeyMode, true)
+                                color: navKeyMode !== "off" ? cAccent : cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(19)
+                                fontSizeMode: Text.HorizontalFit
+                                minimumPixelSize: 17
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        Column {
+                            anchors.bottom: parent.bottom; anchors.bottomMargin: 14
+                            anchors.left: parent.left; anchors.leftMargin: 36
+                            spacing: 8
+
+                            Row {
+                                spacing: 8
+                                Repeater {
+                                    model: hwKeyRow1()
+                                    delegate: Rectangle {
+                                        width: modelData.w; height: 46; radius: 10
+                                        property bool sel: appRoot.navKeyMode === modelData.val
+                                        color: sel ? cAccent : (navKeyMa1.pressed ? cBtnPressed : cBtnBg)
+                                        border.color: sel ? cAccent : cBtnBorder
+                                        border.width: 1
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: modelData.label
+                                            color: parent.sel ? "#FFFFFF" : cText
+                                            font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                            font.pixelSize: fs(20)
+                                            width: parent.width - 14; height: parent.height
+                                            horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 15
+                                        }
+                                        MouseArea {
+                                            id: navKeyMa1; anchors.fill: parent
+                                            onClicked: { playBeep(); runAction(tr("Configuring button..."), "/api/starkey/nav", "extra=" + modelData.val); }
+                                        }
+                                    }
+                                }
+                            }
+                            Row {
+                                spacing: 8
+                                Repeater {
+                                    model: hwKeyRow2()
+                                    delegate: Rectangle {
+                                        width: modelData.w; height: 46; radius: 10
+                                        property bool sel: appRoot.navKeyMode === modelData.val
+                                        color: sel ? cAccent : (navKeyMa2.pressed ? cBtnPressed : cBtnBg)
+                                        border.color: sel ? cAccent : cBtnBorder
+                                        border.width: 1
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: modelData.label
+                                            color: parent.sel ? "#FFFFFF" : cText
+                                            font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                            font.pixelSize: fs(20)
+                                            width: parent.width - 14; height: parent.height
+                                            horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 15
+                                        }
+                                        MouseArea {
+                                            id: navKeyMa2; anchors.fill: parent
+                                            onClicked: { playBeep(); runAction(tr("Configuring button..."), "/api/starkey/nav", "extra=" + modelData.val); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                            anchors.leftMargin: 32; anchors.rightMargin: 32
+                            height: 1; color: cDivider
+                        }
+                    }
+
+                    // Row 4d3: Console MEDIA Button Remap (#81)
+                    Rectangle {
+                        width: parent.width; height: 178
+                        color: appRoot.helpTopic === "media_key" ? cRailActiveBg : (mediaKeyHelpMa.pressed ? cRowPressed : "transparent")
+                        Rectangle { visible: appRoot.helpTopic === "media_key"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                        MouseArea { id: mediaKeyHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("media_key") }
+
+                        Row {
+                            anchors.top: parent.top; anchors.topMargin: 14
+                            anchors.left: parent.left; anchors.leftMargin: 36
+                            anchors.right: parent.right; anchors.rightMargin: 32
+                            spacing: 14
+
+                            Text {
+                                id: mediaKeyTitle
+                                text: tr("Console MEDIA Button")
+                                color: cTextStrong
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: 29
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: parent.width - mediaKeyTitle.width - 14
+                                text: hwKeyDesc(mediaKeyMode, true)
+                                color: mediaKeyMode !== "off" ? cAccent : cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(19)
+                                fontSizeMode: Text.HorizontalFit
+                                minimumPixelSize: 17
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        Column {
+                            anchors.bottom: parent.bottom; anchors.bottomMargin: 14
+                            anchors.left: parent.left; anchors.leftMargin: 36
+                            spacing: 8
+
+                            Row {
+                                spacing: 8
+                                Repeater {
+                                    model: hwKeyRow1()
+                                    delegate: Rectangle {
+                                        width: modelData.w; height: 46; radius: 10
+                                        property bool sel: appRoot.mediaKeyMode === modelData.val
+                                        color: sel ? cAccent : (mediaKeyMa1.pressed ? cBtnPressed : cBtnBg)
+                                        border.color: sel ? cAccent : cBtnBorder
+                                        border.width: 1
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: modelData.label
+                                            color: parent.sel ? "#FFFFFF" : cText
+                                            font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                            font.pixelSize: fs(20)
+                                            width: parent.width - 14; height: parent.height
+                                            horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 15
+                                        }
+                                        MouseArea {
+                                            id: mediaKeyMa1; anchors.fill: parent
+                                            onClicked: { playBeep(); runAction(tr("Configuring button..."), "/api/starkey/media", "extra=" + modelData.val); }
+                                        }
+                                    }
+                                }
+                            }
+                            Row {
+                                spacing: 8
+                                Repeater {
+                                    model: hwKeyRow2()
+                                    delegate: Rectangle {
+                                        width: modelData.w; height: 46; radius: 10
+                                        property bool sel: appRoot.mediaKeyMode === modelData.val
+                                        color: sel ? cAccent : (mediaKeyMa2.pressed ? cBtnPressed : cBtnBg)
+                                        border.color: sel ? cAccent : cBtnBorder
+                                        border.width: 1
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: modelData.label
+                                            color: parent.sel ? "#FFFFFF" : cText
+                                            font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                            font.pixelSize: fs(20)
+                                            width: parent.width - 14; height: parent.height
+                                            horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 15
+                                        }
+                                        MouseArea {
+                                            id: mediaKeyMa2; anchors.fill: parent
+                                            onClicked: { playBeep(); runAction(tr("Configuring button..."), "/api/starkey/media", "extra=" + modelData.val); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                            anchors.leftMargin: 32; anchors.rightMargin: 32
+                            height: 1; color: cDivider
+                        }
+                    }
+
+                    // Row 4e: Steering-Wheel MODE Button Remap (#81)
+                    Rectangle {
+                        width: parent.width; height: 178
+                        color: appRoot.helpTopic === "mode_key" ? cRailActiveBg : (modeKeyHelpMa.pressed ? cRowPressed : "transparent")
+                        Rectangle { visible: appRoot.helpTopic === "mode_key"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                        MouseArea { id: modeKeyHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("mode_key") }
+
+                        Row {
+                            anchors.top: parent.top; anchors.topMargin: 14
+                            anchors.left: parent.left; anchors.leftMargin: 36
+                            anchors.right: parent.right; anchors.rightMargin: 32
+                            spacing: 14
+
+                            Text {
+                                id: modeKeyTitle
+                                text: tr("Steering-Wheel MODE Button")
+                                color: cTextStrong
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: 29
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: parent.width - modeKeyTitle.width - 14
+                                text: hwKeyDesc(modeKeyMode, true)
+                                color: modeKeyMode !== "off" ? cAccent : cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(19)
+                                fontSizeMode: Text.HorizontalFit
+                                minimumPixelSize: 17
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        Column {
+                            anchors.bottom: parent.bottom; anchors.bottomMargin: 14
+                            anchors.left: parent.left; anchors.leftMargin: 36
+                            spacing: 8
+
+                            Row {
+                                spacing: 8
+                                Repeater {
+                                    model: hwKeyRow1()
+                                    delegate: Rectangle {
+                                        width: modelData.w; height: 46; radius: 10
+                                        property bool sel: appRoot.modeKeyMode === modelData.val
+                                        color: sel ? cAccent : (modeKeyMa1.pressed ? cBtnPressed : cBtnBg)
+                                        border.color: sel ? cAccent : cBtnBorder
+                                        border.width: 1
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: modelData.label
+                                            color: parent.sel ? "#FFFFFF" : cText
+                                            font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                            font.pixelSize: fs(20)
+                                            width: parent.width - 14; height: parent.height
+                                            horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 16
+                                        }
+                                        MouseArea {
+                                            id: modeKeyMa1; anchors.fill: parent
+                                            onClicked: { playBeep(); runAction(tr("Configuring button..."), "/api/starkey/modekey", "extra=" + modelData.val); }
+                                        }
+                                    }
+                                }
+                            }
+                            Row {
+                                spacing: 8
+                                Repeater {
+                                    model: hwKeyRow2()
+                                    delegate: Rectangle {
+                                        width: modelData.w; height: 46; radius: 10
+                                        property bool sel: appRoot.modeKeyMode === modelData.val
+                                        color: sel ? cAccent : (modeKeyMa2.pressed ? cBtnPressed : cBtnBg)
+                                        border.color: sel ? cAccent : cBtnBorder
+                                        border.width: 1
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: modelData.label
+                                            color: parent.sel ? "#FFFFFF" : cText
+                                            font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                            font.pixelSize: fs(20)
+                                            width: parent.width - 14; height: parent.height
+                                            horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 16
+                                        }
+                                        MouseArea {
+                                            id: modeKeyMa2; anchors.fill: parent
+                                            onClicked: { playBeep(); runAction(tr("Configuring button..."), "/api/starkey/modekey", "extra=" + modelData.val); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                            anchors.leftMargin: 32; anchors.rightMargin: 32
+                            height: 1; color: cDivider
+                        }
+                    }
+
+                    // Row 4f: Reverse Steering-Wheel Track Controls (#80)
+                    Rectangle {
+                        width: parent.width; height: 96
+                        color: appRoot.helpTopic === "swrc_swap" ? cRailActiveBg : ((rowSwrcSwapHelpMa.pressed || rowSwrcSwapMa.pressed) ? cRowPressed : "transparent")
+                        Rectangle { visible: appRoot.helpTopic === "swrc_swap"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+
+                        Column {
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: swrcSwapSwitch.right; anchors.leftMargin: 20
+                            anchors.right: parent.right; anchors.rightMargin: 88
+                            spacing: 0
+
+                            Text {
+                                width: parent.width; elide: Text.ElideRight
+                                fontSizeMode: Text.HorizontalFit; minimumPixelSize: fs(20)
+                                text: tr("Reverse Steering-Wheel Track Controls")
+                                color: cTextStrong
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: 29
+                                height: 40; verticalAlignment: Text.AlignVCenter
+                            }
+                            Text {
+                                text: swrcSwap
+                                      ? (hudshimActive
+                                         ? tr("Enabled — Up = Next Track, Down = Previous Track")
+                                         : tr("Saved — requires addioCable active (reboot once)"))
+                                      : (hudshimActive
+                                         ? tr("Disabled — factory Up = Previous, Down = Next")
+                                         : tr("Disabled — requires addioCable (next reboot)"))
+                                color: swrcSwap ? cAccent : cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(20)
+                                height: 32; verticalAlignment: Text.AlignVCenter
+                                fontSizeMode: Text.HorizontalFit
+                                minimumPixelSize: 17
+                                elide: Text.ElideRight
+                                width: parent.width
+                            }
+                        }
+
+                        Rectangle {
+                            id: swrcSwapSwitch
+                            anchors.left: parent.left; anchors.leftMargin: 28
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 40; height: 40; radius: 8
+                            color: swrcSwap ? cAccent : cSwitchOff
+                            border.width: 1
+                            border.color: swrcSwap ? cAccent : cBtnBorder
+                            Loader { anchors.fill: parent; active: swrcSwap; sourceComponent: usmCheckCanvasComp }
+                        }
+
+                        Rectangle {
+                            anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                            anchors.leftMargin: 32; anchors.rightMargin: 32
+                            height: 1; color: cDivider
+                        }
+
+                        Rectangle {
+                            anchors.right: parent.right; anchors.rightMargin: 24
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 38; height: 38; radius: 19; z: 2
+                            color: rowSwrcSwapHelpMa.pressed ? cBtnPressed : (appRoot.helpTopic === "swrc_swap" ? cAccent : cBtnBg)
+                            border.color: appRoot.helpTopic === "swrc_swap" ? cAccent : cBtnBorder
+                            border.width: 1
+                            Text {
+                                anchors.centerIn: parent
+                                text: "i"
+                                color: appRoot.helpTopic === "swrc_swap" ? "#FFFFFF" : cTextSub
+                                font.family: "HKMC_FONT_B"; font.pixelSize: 20
+                            }
+                        }
+                        MouseArea {
+                            id: rowSwrcSwapHelpMa
+                            width: 84; anchors.right: parent.right
+                            anchors.top: parent.top; anchors.bottom: parent.bottom; z: 3
+                            onClicked: { playBeep(); appRoot.selectHelp("swrc_swap"); }
+                        }
+
+                        MouseArea {
+                            id: rowSwrcSwapMa
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.rightMargin: 84; anchors.top: parent.top; anchors.bottom: parent.bottom
+                            onClicked: {
+                                playBeep();
+                                runAction(tr("Configuring track controls..."), "/api/swrc_swap", "extra=" + (swrcSwap ? "off" : "on"));
+                            }
+                        }
+                    }
+
+                    // Row 4g: Console Tune Switch (CarPlay & Android Auto, #128)
+                    Rectangle {
+                        width: parent.width; height: 152
+                        color: appRoot.helpTopic === "tunekey_mode" ? cRailActiveBg : (rowTuneHelpMa.pressed ? cRowPressed : "transparent")
+                        Rectangle { visible: appRoot.helpTopic === "tunekey_mode"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+
+                        Column {
+                            x: 28; y: 12
+                            width: parent.width - 116
+                            spacing: 0
+
+                            Text {
+                                width: parent.width; elide: Text.ElideRight
+                                fontSizeMode: Text.HorizontalFit; minimumPixelSize: fs(20)
+                                text: tr("Console Tune Switch")
+                                color: cTextStrong
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: 29
+                                height: 38; verticalAlignment: Text.AlignVCenter
+                            }
+                            Text {
+                                text: tunekeyMode === "off"
+                                      ? tr("Off (stock radio tuning only)")
+                                      : ((!cpInstalled && !cpShimLoaded && !hudshimActive)
+                                         ? tr("Saved (requires addioCable active)")
+                                         : (tunekeyMode === "up_prev"
+                                            ? tr("Up = Previous Track, Down = Next, Press = Play/Pause")
+                                            : tr("Up = Next Track, Down = Previous, Press = Play/Pause")))
+                                color: tunekeyMode !== "off" ? cAccent : cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(20)
+                                height: 30; verticalAlignment: Text.AlignVCenter
+                                fontSizeMode: Text.HorizontalFit
+                                minimumPixelSize: 16
+                                elide: Text.ElideRight
+                                width: parent.width
+                            }
+                        }
+
+                        Rectangle {
+                            anchors.right: parent.right; anchors.rightMargin: 24
+                            y: 26; width: 38; height: 38; radius: 19; z: 2
+                            color: rowTuneHelpMa.pressed ? cBtnPressed : (appRoot.helpTopic === "tunekey_mode" ? cAccent : cBtnBg)
+                            border.color: appRoot.helpTopic === "tunekey_mode" ? cAccent : cBtnBorder
+                            border.width: 1
+                            Text {
+                                anchors.centerIn: parent
+                                text: "i"
+                                color: appRoot.helpTopic === "tunekey_mode" ? "#FFFFFF" : cTextSub
+                                font.family: "HKMC_FONT_B"; font.pixelSize: 20
+                            }
+                        }
+                        MouseArea {
+                            id: rowTuneHelpMa
+                            width: 84; anchors.right: parent.right
+                            y: 0; height: 84; z: 3
+                            onClicked: { playBeep(); appRoot.selectHelp("tunekey_mode"); }
+                        }
+
+                        Row {
+                            id: tuneSegRow
+                            x: 28; y: 88
+                            width: parent.width - 56
+                            height: 48
+                            spacing: 8
+
+                            Repeater {
+                                model: [
+                                    { val: "off",     label: tr("Off") },
+                                    { val: "up_next", label: tr("Up = Next") },
+                                    { val: "up_prev", label: tr("Up = Previous") }
+                                ]
+                                delegate: Rectangle {
+                                    width: Math.floor((tuneSegRow.width - 16) / 3)
+                                    height: 48; radius: 12
+                                    property bool sel: appRoot.tunekeyMode === modelData.val
+                                    color: sel ? cAccent : (tuneMa.pressed ? cBtnPressed : cBtnBg)
+                                    border.color: sel ? cAccent : cBtnBorder
+                                    border.width: 1
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: modelData.label
+                                        color: parent.sel ? "#FFFFFF" : cText
+                                        font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                        font.pixelSize: fs(21)
+                                        width: parent.width - 16; height: parent.height
+                                        horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                        fontSizeMode: Text.HorizontalFit
+                                        minimumPixelSize: 16
+                                    }
+                                    MouseArea {
+                                        id: tuneMa; anchors.fill: parent
+                                        onClicked: {
+                                            playBeep();
+                                            appRoot.selectHelp("tunekey_mode");
+                                            runAction(tr("Configuring Tune switch..."), "/api/tunekey_mode", "extra=" + modelData.val);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                            anchors.leftMargin: 32; anchors.rightMargin: 32
+                            height: 1; color: cDivider
+                        }
+                    }
+
+                    // Row 4c: Star (★) buttons go back to Home on the second press
+                    Rectangle {
+                        width: parent.width; height: 90
+                        color: appRoot.helpTopic === "star_toggle" ? cRailActiveBg : ((rowStarTgHelpMa.pressed || rowStarTgMa.pressed) ? cRowPressed : "transparent")
+                        Rectangle { visible: appRoot.helpTopic === "star_toggle"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+
+                        Column {
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: starTgSwitch.right; anchors.leftMargin: 20
+                            anchors.right: parent.right; anchors.rightMargin: 88
+                            spacing: 0
+
+                            Text {
+                                width: parent.width; elide: Text.ElideRight
+                                fontSizeMode: Text.HorizontalFit; minimumPixelSize: fs(20)
+                                text: tr("Press Star (★) Again for Home")
+                                color: cTextStrong
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: 30
+                                height: 40; verticalAlignment: Text.AlignVCenter
+                            }
+                            Text {
+                                text: starKeyToggle
+                                      ? tr("Enabled — a second press leaves IONIQ Control or CarPlay / AA")
+                                      : tr("Disabled — the button only opens its screen")
+                                color: starKeyToggle ? cAccent : cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(20)
+                                height: 32; verticalAlignment: Text.AlignVCenter
+                                fontSizeMode: Text.HorizontalFit
+                                minimumPixelSize: 17
+                                elide: Text.ElideRight
+                                width: parent.width
+                            }
+                        }
+
+                        Rectangle {
+                            id: starTgSwitch
+                            anchors.left: parent.left; anchors.leftMargin: 28
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 40; height: 40; radius: 8
+                            color: starKeyToggle ? cAccent : cSwitchOff
+                            border.width: 1
+                            border.color: starKeyToggle ? cAccent : cBtnBorder
+                            Loader { anchors.fill: parent; active: starKeyToggle; sourceComponent: usmCheckCanvasComp }
+                        }
+
+                        Rectangle {
+                            anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                            anchors.leftMargin: 32; anchors.rightMargin: 32
+                            height: 1; color: cDivider
+                        }
+
+                        Rectangle {
+                            anchors.right: parent.right; anchors.rightMargin: 24
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 38; height: 38; radius: 19; z: 2
+                            color: rowStarTgHelpMa.pressed ? cBtnPressed : (appRoot.helpTopic === "star_toggle" ? cAccent : cBtnBg)
+                            border.color: appRoot.helpTopic === "star_toggle" ? cAccent : cBtnBorder
+                            border.width: 1
+                            Text {
+                                anchors.centerIn: parent
+                                text: "i"
+                                color: appRoot.helpTopic === "star_toggle" ? "#FFFFFF" : cTextSub
+                                font.family: "HKMC_FONT_B"; font.pixelSize: 20
+                            }
+                        }
+                        MouseArea {
+                            id: rowStarTgHelpMa
+                            width: 84; anchors.right: parent.right
+                            anchors.top: parent.top; anchors.bottom: parent.bottom; z: 3
+                            onClicked: { playBeep(); appRoot.selectHelp("star_toggle"); }
+                        }
+
+                        MouseArea {
+                            id: rowStarTgMa
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.rightMargin: 84; anchors.top: parent.top; anchors.bottom: parent.bottom
+                            onClicked: {
+                                playBeep();
+                                runAction(tr("Configuring Star button..."), "/api/starkey/toggle", "extra=" + (starKeyToggle ? "off" : "on"));
+                            }
+                        }
+                    }
+
                     // Row 5: Top Status Bar Quick-Action Buttons
                     Rectangle {
                         width: parent.width; height: 112
@@ -5527,11 +8855,13 @@ Rectangle {
 
                         Column {
                             anchors.verticalCenter: parent.verticalCenter
-                            anchors.left: parent.left; anchors.leftMargin: 36
-                            anchors.right: sbSwitch.left; anchors.rightMargin: 24
+                            anchors.left: sbSwitch.right; anchors.leftMargin: 20
+                            anchors.right: parent.right; anchors.rightMargin: 88
                             spacing: 0
 
                             Text {
+                                width: parent.width; elide: Text.ElideRight
+                                fontSizeMode: Text.HorizontalFit; minimumPixelSize: fs(20)
                                 text: tr("Status Bar Quick Buttons")
                                 color: cTextStrong
                                 font.family: "HKMC_FONT_R"
@@ -5557,18 +8887,13 @@ Rectangle {
 
                         Rectangle {
                             id: sbSwitch
-                            anchors.right: parent.right; anchors.rightMargin: 36
+                            anchors.left: parent.left; anchors.leftMargin: 28
                             anchors.verticalCenter: parent.verticalCenter
-                            width: 104; height: 50; radius: 25
+                            width: 40; height: 40; radius: 8
                             color: statusBarEnabled ? cAccent : cSwitchOff
-
-                            Rectangle {
-                                width: 40; height: 40; radius: 20
-                                y: 5
-                                x: statusBarEnabled ? 59 : 5
-                                color: "#FFFFFF"
-                                Behavior on x { NumberAnimation { duration: 150 } }
-                            }
+                            border.width: 1
+                            border.color: statusBarEnabled ? cAccent : cBtnBorder
+                            Loader { anchors.fill: parent; active: statusBarEnabled; sourceComponent: usmCheckCanvasComp }
                         }
 
                         Rectangle {
@@ -5577,17 +8902,30 @@ Rectangle {
                             height: 1; color: cDivider
                         }
 
+                        Rectangle {
+                            anchors.right: parent.right; anchors.rightMargin: 24
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 38; height: 38; radius: 19; z: 2
+                            color: rowSbHelpMa.pressed ? cBtnPressed : (appRoot.helpTopic === "statusbar" ? cAccent : cBtnBg)
+                            border.color: appRoot.helpTopic === "statusbar" ? cAccent : cBtnBorder
+                            border.width: 1
+                            Text {
+                                anchors.centerIn: parent
+                                text: "i"
+                                color: appRoot.helpTopic === "statusbar" ? "#FFFFFF" : cTextSub
+                                font.family: "HKMC_FONT_B"; font.pixelSize: 20
+                            }
+                        }
                         MouseArea {
                             id: rowSbHelpMa
-                            anchors.left: parent.left; anchors.right: rowSbMa.left
-                            anchors.top: parent.top; anchors.bottom: parent.bottom
-                            onClicked: appRoot.selectHelp("statusbar")
+                            width: 84; anchors.right: parent.right
+                            anchors.top: parent.top; anchors.bottom: parent.bottom; z: 3
+                            onClicked: { playBeep(); appRoot.selectHelp("statusbar"); }
                         }
 
                         MouseArea {
                             id: rowSbMa
-                            width: 168
-                            anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.rightMargin: 84; anchors.top: parent.top; anchors.bottom: parent.bottom
                             onClicked: {
                                 playBeep();
                                 if (statusBarEnabled) {
@@ -5609,87 +8947,154 @@ Rectangle {
                     // Row 5: Split-Screen EV Dashboard & host card selector
                     Rectangle {
                         visible: evFeatures
-                        width: parent.width; height: 112
+                        width: parent.width; height: evPanelEnabled ? 178 : 112
                         color: appRoot.helpTopic === "evpanel" ? cRailActiveBg : (evPanelHelpMa.pressed ? cRowPressed : "transparent")
                         Rectangle { visible: appRoot.helpTopic === "evpanel"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
                         MouseArea { id: evPanelHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("evpanel") }
 
-                        Column {
-                            anchors.verticalCenter: parent.verticalCenter
-                            anchors.left: parent.left; anchors.leftMargin: 36
-                            anchors.right: epSegRow.left; anchors.rightMargin: 16
-                            spacing: 4
+                        Item {
+                            width: parent.width; height: 112
 
-                            Text {
-                                text: tr("Split-Screen EV Dashboard")
-                                color: cTextStrong
-                                font.family: "HKMC_FONT_R"
-                                font.pixelSize: 30
-                                height: 40; verticalAlignment: Text.AlignVCenter
+                            Column {
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.left: parent.left; anchors.leftMargin: 36
+                                anchors.right: epSegRow.left; anchors.rightMargin: 16
+                                spacing: 4
+
+                                Text {
+                                    width: parent.width; elide: Text.ElideRight
+                                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: fs(20)
+                                    text: tr("Split-Screen EV Dashboard")
+                                    color: cTextStrong
+                                    font.family: "HKMC_FONT_R"
+                                    font.pixelSize: 30
+                                    height: 40; verticalAlignment: Text.AlignVCenter
+                                }
+                                Text {
+                                    text: evPanelEnabled
+                                          ? (evPanelBound
+                                             ? tr("Active on %1 card — swipe Split Screen to view (reboot after switching)", evPanelSlotLabel(evPanelSlot))
+                                             : tr("Enabled on %1 card — active on next Split Screen reload or reboot", evPanelSlotLabel(evPanelSlot)))
+                                          : tr("Off — stock Split-Screen cards")
+                                    color: evPanelEnabled ? cAccent : cTextSub
+                                    font.family: "HKMC_FONT_R"
+                                    font.pixelSize: fs(20)
+                                    elide: Text.ElideRight
+                                    width: parent.width
+                                    height: 32; verticalAlignment: Text.AlignVCenter
+                                    fontSizeMode: Text.HorizontalFit
+                                    minimumPixelSize: 17
+                                }
                             }
-                            Text {
-                                text: evPanelEnabled
-                                      ? (evPanelBound
-                                         ? tr("Active on %1 card — swipe Split Screen to view (reboot after switching)", evPanelSlotLabel(evPanelSlot))
-                                         : tr("Enabled on %1 card — active on next Split Screen reload or reboot", evPanelSlotLabel(evPanelSlot)))
-                                      : tr("Off — stock Split-Screen cards")
-                                color: evPanelEnabled ? cAccent : cTextSub
-                                font.family: "HKMC_FONT_R"
-                                font.pixelSize: fs(20)
-                                elide: Text.ElideRight
-                                width: parent.width
-                                height: 32; verticalAlignment: Text.AlignVCenter
-                                fontSizeMode: Text.HorizontalFit
-                                minimumPixelSize: 17
+
+                            Row {
+                                id: epSegRow
+                                anchors.right: parent.right; anchors.rightMargin: 32
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 6
+
+                                Repeater {
+                                    model: [
+                                        { val: "off",         label: tr("Off"),     w: 68 },
+                                        { val: "electricity", label: tr("Energy"),  w: 98 },
+                                        { val: "compass",     label: tr("Compass"), w: 110 },
+                                        { val: "clock",       label: tr("Clock"),   w: 88 },
+                                        { val: "ev",          label: "EV",          w: 66 }
+                                    ]
+                                    delegate: Rectangle {
+                                        width: modelData.w; height: 56; radius: 12
+                                        property bool sel: (modelData.val === "off") ? (!appRoot.evPanelEnabled) : (appRoot.evPanelEnabled && appRoot.evPanelSlot === modelData.val)
+                                        color: sel ? cAccent : (epSlotMa.pressed ? cBtnPressed : cBtnBg)
+                                        border.color: sel ? cAccent : cBtnBorder
+                                        border.width: 1
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: modelData.label
+                                            color: parent.sel ? "#FFFFFF" : cText
+                                            font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                            font.pixelSize: fs(21)
+                                            width: parent.width - 14; height: parent.height
+                                            horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                            fontSizeMode: Text.HorizontalFit
+                                            minimumPixelSize: 17
+                                        }
+                                        MouseArea {
+                                            id: epSlotMa; anchors.fill: parent
+                                            onClicked: {
+                                                playBeep();
+                                                if (modelData.val === "off") {
+                                                    runAction(
+                                                        tr("Restoring stock Split-Screen panel..."),
+                                                        "/api/evpanel/slot", "extra=off"
+                                                    );
+                                                } else {
+                                                    runAction(
+                                                        tr("Switching Split-Screen EV card..."),
+                                                        "/api/evpanel/slot", "extra=" + modelData.val
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
 
+                        // Compact Upper Display selector pills (Power / Consumption / Next Stop)
                         Row {
-                            id: epSegRow
+                            visible: evPanelEnabled
+                            anchors.bottom: parent.bottom; anchors.bottomMargin: 18
+                            anchors.left: parent.left; anchors.leftMargin: 36
                             anchors.right: parent.right; anchors.rightMargin: 32
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: 6
+                            spacing: 10
+
+                            Text {
+                                id: epHeroLbl
+                                text: tr("Upper display")
+                                color: cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(21)
+                                height: 52; verticalAlignment: Text.AlignVCenter
+                                width: 170
+                                fontSizeMode: Text.HorizontalFit; minimumPixelSize: 16
+                                elide: Text.ElideRight
+                            }
 
                             Repeater {
                                 model: [
-                                    { val: "off",         label: tr("Off"),     w: 68 },
-                                    { val: "electricity", label: tr("Energy"),  w: 98 },
-                                    { val: "compass",     label: tr("Compass"), w: 110 },
-                                    { val: "clock",       label: tr("Clock"),   w: 88 },
-                                    { val: "ev",          label: "EV",          w: 66 }
+                                    { val: 0, label: tr("Power") },
+                                    { val: 1, label: tr("Consumption") },
+                                    { val: 2, label: tr("Next Stop") }
                                 ]
                                 delegate: Rectangle {
-                                    width: modelData.w; height: 56; radius: 12
-                                    property bool sel: (modelData.val === "off") ? (!appRoot.evPanelEnabled) : (appRoot.evPanelEnabled && appRoot.evPanelSlot === modelData.val)
-                                    color: sel ? cAccent : (epSlotMa.pressed ? cBtnPressed : cBtnBg)
-                                    border.color: sel ? cAccent : cBtnBorder
-                                    border.width: 1
+                                    property bool sel: appRoot.evPanelHero === modelData.val
+                                    width: Math.floor((parent.width - epHeroLbl.width - 10 * 3) / 3)
+                                    height: 52; radius: 10
+                                    color: sel ? cAccent : (epHeroMa.pressed ? cBtnPressed : cBtnBg)
+                                    border.width: sel ? 0 : 1
+                                    border.color: cBtnBorder
+
                                     Text {
                                         anchors.centerIn: parent
                                         text: modelData.label
-                                        color: parent.sel ? "#FFFFFF" : cText
+                                        color: parent.sel ? "#FFFFFF" : cTextStrong
                                         font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
                                         font.pixelSize: fs(21)
                                         width: parent.width - 14; height: parent.height
                                         horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                                         fontSizeMode: Text.HorizontalFit
-                                        minimumPixelSize: 17
+                                        minimumPixelSize: 16
+                                        elide: Text.ElideRight
                                     }
                                     MouseArea {
-                                        id: epSlotMa; anchors.fill: parent
+                                        id: epHeroMa; anchors.fill: parent
                                         onClicked: {
                                             playBeep();
-                                            if (modelData.val === "off") {
-                                                runAction(
-                                                    tr("Restoring stock Split-Screen panel..."),
-                                                    "/api/evpanel/slot", "extra=off"
-                                                );
-                                            } else {
-                                                runAction(
-                                                    tr("Switching Split-Screen EV card..."),
-                                                    "/api/evpanel/slot", "extra=" + modelData.val
-                                                );
-                                            }
+                                            appRoot.selectHelp("evpanel");
+                                            runAction(
+                                                tr("Updating Split-Screen view..."),
+                                                "/api/evpanel/hero", "extra=" + modelData.val
+                                            );
                                         }
                                     }
                                 }
@@ -5938,6 +9343,71 @@ Rectangle {
                         }
                     }
 
+                    // Row 5d: drive data (beta), on every kind of car
+                    Rectangle {
+                        visible: ddKnown
+                        width: parent.width; height: 112
+                        color: appRoot.helpTopic === "drivedata" ? cRailActiveBg : (ddHelpMa.pressed ? cRowPressed : "transparent")
+                        Rectangle { visible: appRoot.helpTopic === "drivedata"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                        MouseArea { id: ddHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("drivedata") }
+
+                        Column {
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: parent.left; anchors.leftMargin: 36
+                            anchors.right: ddShowBtn.left; anchors.rightMargin: 16
+                            spacing: 4
+
+                            Text {
+                                text: tr("Drive data (beta)")
+                                color: cTextStrong
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: 30
+                                elide: Text.ElideRight
+                                width: parent.width
+                                height: 40; verticalAlignment: Text.AlignVCenter
+                            }
+                            Text {
+                                text: ddOn ? tr("On — acceleration, 0–100 km/h and fuel use") : tr("Off — acceleration, 0–100 km/h and fuel use")
+                                color: ddOn ? cAccent : cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(20)
+                                elide: Text.ElideRight
+                                width: parent.width
+                                height: 32; verticalAlignment: Text.AlignVCenter
+                                fontSizeMode: Text.HorizontalFit
+                                minimumPixelSize: 17
+                            }
+                        }
+
+                        Rectangle {
+                            id: ddShowBtn
+                            anchors.right: parent.right; anchors.rightMargin: 32
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 160; height: 56; radius: 12
+                            color: ddShowMa.pressed ? cBtnPressed : cBtnBg
+                            border.color: cBtnBorder
+                            border.width: 1
+                            Text {
+                                anchors.centerIn: parent
+                                text: tr("Show")
+                                color: cText
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(21)
+                                width: parent.width - 14; height: parent.height
+                                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                fontSizeMode: Text.HorizontalFit
+                                minimumPixelSize: 17
+                            }
+                            MouseArea { id: ddShowMa; anchors.fill: parent; onClicked: { playBeep(); openDriveData(); } }
+                        }
+
+                        Rectangle {
+                            anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                            anchors.leftMargin: 32; anchors.rightMargin: 32
+                            height: 1; color: cDivider
+                        }
+                    }
+
                     // Row 6: EU UNECE Speed Limit Info on Ignition (SLI)
                     Rectangle {
                         width: parent.width; height: 112
@@ -5952,6 +9422,8 @@ Rectangle {
                             spacing: 4
 
                             Text {
+                                width: parent.width; elide: Text.ElideRight
+                                fontSizeMode: Text.HorizontalFit; minimumPixelSize: fs(20)
                                 text: tr("Speed Limit Info (SLI) on Ignition")
                                 color: cTextStrong
                                 font.family: "HKMC_FONT_R"
@@ -6011,9 +9483,10 @@ Rectangle {
                                         id: sliMa; anchors.fill: parent
                                         onClicked: {
                                             playBeep();
-                                            runAction(
-                                                tr("Configuring SLI mode..."),
-                                                "/api/sli/mode", "extra=" + modelData.val
+                                            runRebootAction(
+                                                tr("Speed Limit Info (SLI) on Ignition"), tr("Configuring SLI mode..."),
+                                                "/api/sli/mode", "extra=" + modelData.val,
+                                                "extra=" + sliMode
                                             );
                                         }
                                     }
@@ -6048,6 +9521,674 @@ Rectangle {
                                 }
                             }
                         }
+
+                        Rectangle {
+                            anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                            anchors.leftMargin: 32; anchors.rightMargin: 32
+                            height: 1; color: cDivider
+                        }
+                    }
+
+                    // Row 7: Auto-Disable Forward Attention Warning (FAW) on Ignition (#96)
+                    Rectangle {
+                        width: parent.width; height: 112
+                        color: appRoot.helpTopic === "faw" ? cRailActiveBg : ((fawHelpMa.pressed || fawCheckMa.pressed) ? cRowPressed : "transparent")
+                        Rectangle { visible: appRoot.helpTopic === "faw"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                        MouseArea { id: fawHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("faw") }
+
+                        Rectangle {
+                            id: fawSwitch
+                            anchors.left: parent.left; anchors.leftMargin: 28
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 40; height: 40; radius: 8
+                            color: fawEnabled ? cAccent : cSwitchOff
+                            border.width: 1
+                            border.color: fawEnabled ? cAccent : cBtnBorder
+                            Loader { anchors.fill: parent; active: fawEnabled; sourceComponent: usmCheckCanvasComp }
+                        }
+                        MouseArea {
+                            id: fawCheckMa
+                            anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                            width: 92
+                            onClicked: {
+                                playBeep();
+                                appRoot.selectHelp("faw");
+                                runAction(
+                                    tr("Updating Forward Attention Warning..."),
+                                    "/api/faw/set", "extra=" + (fawEnabled ? "off" : "on")
+                                );
+                            }
+                        }
+
+                        Column {
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: fawSwitch.right; anchors.leftMargin: 20
+                            anchors.right: fawCtrlRow.left; anchors.rightMargin: 16
+                            spacing: 4
+
+                            Text {
+                                text: tr("Forward Attention Warning (FAW)")
+                                color: cTextStrong
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: 29
+                                height: 38; verticalAlignment: Text.AlignVCenter
+                                elide: Text.ElideRight
+                                width: parent.width
+                            }
+                            Text {
+                                text: fawEnabled
+                                      ? tr("Auto-disabled on ignition (last: %1)", fawLastEvent)
+                                      : tr("Off — stock driver attention camera warning on startup")
+                                color: fawEnabled ? cAccent : cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(19)
+                                elide: Text.ElideRight
+                                width: parent.width
+                                height: 30; verticalAlignment: Text.AlignVCenter
+                                fontSizeMode: Text.HorizontalFit
+                                minimumPixelSize: 16
+                            }
+                        }
+
+                        Row {
+                            id: fawCtrlRow
+                            anchors.right: parent.right; anchors.rightMargin: 28
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 12
+
+                            Rectangle {
+                                width: 88; height: 54; radius: 9
+                                color: fawTestMa.pressed ? cBtnPressed : cBtnBg
+                                border.color: fawTestMa.pressed ? cAccent : cBtnBorder
+                                border.width: 1
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: tr("Test")
+                                    color: fawTestMa.pressed ? cAccent : cText
+                                    font.family: "HKMC_FONT_R"
+                                    font.pixelSize: fs(21)
+                                    width: parent.width - 16; height: parent.height
+                                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                    fontSizeMode: Text.HorizontalFit
+                                    minimumPixelSize: 18
+                                }
+                                MouseArea {
+                                    id: fawTestMa; anchors.fill: parent
+                                    onClicked: {
+                                        playBeep();
+                                        appRoot.selectHelp("faw");
+                                        runAction(
+                                            tr("Disabling Forward Attention Warning..."),
+                                            "/api/faw/trigger", ""
+                                        );
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                            anchors.leftMargin: 20; anchors.rightMargin: 20
+                            height: 1; color: cDivider
+                        }
+                    }
+
+                    // Row 7b: Lane Safety (LKA) on Ignition (#116)
+                    Rectangle {
+                        width: parent.width; height: 112
+                        color: appRoot.helpTopic === "lka" ? cRailActiveBg : (lkaHelpMa.pressed ? cRowPressed : "transparent")
+                        Rectangle { visible: appRoot.helpTopic === "lka"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                        MouseArea { id: lkaHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("lka") }
+
+                        Column {
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: parent.left; anchors.leftMargin: 36
+                            anchors.right: lkaSegRow.left; anchors.rightMargin: 16
+                            spacing: 4
+
+                            Text {
+                                text: tr("Lane Safety on Ignition")
+                                color: cTextStrong
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: 29
+                                height: 38; verticalAlignment: Text.AlignVCenter
+                                elide: Text.ElideRight
+                                width: parent.width
+                            }
+                            Text {
+                                text: lkaMode === "disable"
+                                      ? tr("Auto-off on ignition (last: %1)", lkaLastEvent)
+                                      : (lkaMode === "warn"
+                                         ? tr("Warning Only on ignition (last: %1)", lkaLastEvent)
+                                         : tr("Stock lane safety on startup"))
+                                color: lkaMode !== "off" ? cAccent : cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(19)
+                                elide: Text.ElideRight
+                                width: parent.width
+                                height: 30; verticalAlignment: Text.AlignVCenter
+                                fontSizeMode: Text.HorizontalFit
+                                minimumPixelSize: 16
+                            }
+                        }
+
+                        Row {
+                            id: lkaSegRow
+                            anchors.right: parent.right; anchors.rightMargin: 32
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 6
+
+                            Repeater {
+                                model: [
+                                    { val: "off",     label: tr("Stock"),        w: 84 },
+                                    { val: "warn",    label: tr("Warning Only"), w: 138 },
+                                    { val: "disable", label: tr("Off"),          w: 72 }
+                                ]
+                                delegate: Rectangle {
+                                    width: modelData.w; height: 56; radius: 12
+                                    property bool sel: appRoot.lkaMode === modelData.val
+                                    color: sel ? cAccent : (lkaMa.pressed ? cBtnPressed : cBtnBg)
+                                    border.color: sel ? cAccent : cBtnBorder
+                                    border.width: 1
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: modelData.label
+                                        color: parent.sel ? "#FFFFFF" : cText
+                                        font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                        font.pixelSize: fs(21)
+                                        width: parent.width - 14; height: parent.height
+                                        horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                        fontSizeMode: Text.HorizontalFit
+                                        minimumPixelSize: 17
+                                    }
+                                    MouseArea {
+                                        id: lkaMa; anchors.fill: parent
+                                        onClicked: {
+                                            playBeep();
+                                            appRoot.selectHelp("lka");
+                                            runRebootAction(
+                                                tr("Lane Safety on Ignition"), tr("Configuring Lane Safety..."),
+                                                "/api/lka", "extra=" + modelData.val,
+                                                "extra=" + lkaMode
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                visible: appRoot.lkaMode !== "off"
+                                width: 76; height: 56; radius: 12
+                                color: lkaTestMa.pressed ? cBtnPressed : cBtnBg
+                                border.color: lkaTestMa.pressed ? cAccent : cBtnBorder
+                                border.width: 1
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: tr("Test")
+                                    color: lkaTestMa.pressed ? cAccent : cText
+                                    font.family: "HKMC_FONT_R"
+                                    font.pixelSize: fs(21)
+                                    width: parent.width - 16; height: parent.height
+                                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                    fontSizeMode: Text.HorizontalFit
+                                    minimumPixelSize: 18
+                                }
+                                MouseArea {
+                                    id: lkaTestMa; anchors.fill: parent
+                                    onClicked: {
+                                        playBeep();
+                                        appRoot.selectHelp("lka");
+                                        runAction(
+                                            tr("Testing Lane Safety..."),
+                                            "/api/lka/test", ""
+                                        );
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                            anchors.leftMargin: 32; anchors.rightMargin: 32
+                            height: 1; color: cDivider
+                        }
+                    }
+
+                    // Row 8: HUD Auto-Brightness (#104)
+                    Rectangle {
+                        width: parent.width
+                        height: hudMode === "off" ? 126 : 188
+                        color: appRoot.helpTopic === "hud_brightness" ? cRailActiveBg : (hudHelpMa.pressed ? cRowPressed : "transparent")
+                        Rectangle { visible: appRoot.helpTopic === "hud_brightness"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                        MouseArea { id: hudHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("hud_brightness") }
+
+                        Row {
+                            anchors.top: parent.top; anchors.topMargin: 14
+                            anchors.left: parent.left; anchors.leftMargin: 36
+                            anchors.right: parent.right; anchors.rightMargin: 32
+                            spacing: 14
+
+                            Text {
+                                id: hudTitle
+                                text: tr("HUD Auto-Brightness")
+                                color: cTextStrong
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: 29
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: parent.width - hudTitle.width - 14
+                                text: hudMode === "cluster"
+                                      ? tr("Follow Cluster (%1) - tracks cluster dimmer (1-20)", (hudOffset > 0 ? "+" : "") + hudOffset)
+                                      : hudMode === "daynight"
+                                      ? tr("Day / Night - Day %1 / Night %2", hudDay, hudNight)
+                                      : tr("Off - manual HUD brightness in vehicle settings")
+                                color: hudMode !== "off" ? cAccent : cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(19)
+                                fontSizeMode: Text.HorizontalFit
+                                minimumPixelSize: 16
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        Row {
+                            y: 62
+                            anchors.left: parent.left; anchors.leftMargin: 36
+                            spacing: 12
+
+                            Repeater {
+                                model: [
+                                    { val: "off",      label: tr("Off"),            w: 136 },
+                                    { val: "cluster",  label: tr("Follow Cluster"), w: 230 },
+                                    { val: "daynight", label: tr("Day / Night"),    w: 204 }
+                                ]
+                                delegate: Rectangle {
+                                    width: modelData.w; height: 48; radius: 10
+                                    property bool sel: appRoot.hudMode === modelData.val
+                                    color: sel ? cAccent : (hudModeMa.pressed ? cBtnPressed : cBtnBg)
+                                    border.color: sel ? cAccent : cBtnBorder
+                                    border.width: 1
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: modelData.label
+                                        color: parent.sel ? "#FFFFFF" : cText
+                                        font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                        font.pixelSize: fs(21)
+                                        width: parent.width - 16; height: parent.height
+                                        horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                        fontSizeMode: Text.HorizontalFit; minimumPixelSize: 17
+                                    }
+                                    MouseArea {
+                                        id: hudModeMa; anchors.fill: parent
+                                        onClicked: {
+                                            playBeep();
+                                            appRoot.selectHelp("hud_brightness");
+                                            var nextMode = modelData.val;
+                                            appRoot.flushHudStep(function() {
+                                                runRebootAction(
+                                                    tr("HUD Auto-Brightness"), tr("Updating HUD auto-brightness..."),
+                                                    "/api/hud/set", "extra=mode:" + nextMode,
+                                                    "extra=mode:" + hudMode
+                                                );
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Contextual offset stepper for Follow Cluster mode (-5..+5)
+                        Row {
+                            visible: hudMode === "cluster"
+                            y: 124
+                            anchors.left: parent.left; anchors.leftMargin: 36
+                            spacing: 12
+
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: tr("Offset")
+                                color: cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(21)
+                            }
+                            Rectangle {
+                                width: 54; height: 46; radius: 10
+                                opacity: hudOffset > -5 ? 1.0 : 0.4
+                                color: hudOffMinusMa.pressed ? cBtnPressed : cBtnBg
+                                border.color: hudOffMinusMa.pressed ? cAccent : cBtnBorder
+                                border.width: 1
+                                Text {
+                                    anchors.centerIn: parent; text: "-"
+                                    color: cTextStrong; font.family: "HKMC_FONT_B"; font.pixelSize: 26
+                                }
+                                MouseArea {
+                                    id: hudOffMinusMa; anchors.fill: parent
+                                    onClicked: {
+                                        if (hudOffset <= -5) return;
+                                        playBeep();
+                                        appRoot.adjustHudStep("offset", -1);
+                                    }
+                                }
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 64; horizontalAlignment: Text.AlignHCenter
+                                text: (hudOffset > 0 ? "+" : "") + hudOffset
+                                color: cTextStrong
+                                font.family: "HKMC_FONT_B"
+                                font.pixelSize: fs(23)
+                            }
+                            Rectangle {
+                                width: 54; height: 46; radius: 10
+                                opacity: hudOffset < 5 ? 1.0 : 0.4
+                                color: hudOffPlusMa.pressed ? cBtnPressed : cBtnBg
+                                border.color: hudOffPlusMa.pressed ? cAccent : cBtnBorder
+                                border.width: 1
+                                Text {
+                                    anchors.centerIn: parent; text: "+"
+                                    color: cTextStrong; font.family: "HKMC_FONT_B"; font.pixelSize: 26
+                                }
+                                MouseArea {
+                                    id: hudOffPlusMa; anchors.fill: parent
+                                    onClicked: {
+                                        if (hudOffset >= 5) return;
+                                        playBeep();
+                                        appRoot.adjustHudStep("offset", 1);
+                                    }
+                                }
+                            }
+                        }
+
+                        // Contextual Day / Night level steppers (1..20)
+                        Row {
+                            visible: hudMode === "daynight"
+                            y: 124
+                            anchors.left: parent.left; anchors.leftMargin: 36
+                            spacing: 12
+
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: tr("Day")
+                                color: cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(21)
+                            }
+                            Rectangle {
+                                width: 54; height: 46; radius: 10
+                                opacity: hudDay > 1 ? 1.0 : 0.4
+                                color: hudDayMinusMa.pressed ? cBtnPressed : cBtnBg
+                                border.color: hudDayMinusMa.pressed ? cAccent : cBtnBorder
+                                border.width: 1
+                                Text {
+                                    anchors.centerIn: parent; text: "-"
+                                    color: cTextStrong; font.family: "HKMC_FONT_B"; font.pixelSize: 26
+                                }
+                                MouseArea {
+                                    id: hudDayMinusMa; anchors.fill: parent
+                                    onClicked: {
+                                        if (hudDay <= 1) return;
+                                        playBeep();
+                                        appRoot.adjustHudStep("day", -1);
+                                    }
+                                }
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 52; horizontalAlignment: Text.AlignHCenter
+                                text: "" + hudDay
+                                color: cTextStrong
+                                font.family: "HKMC_FONT_B"
+                                font.pixelSize: fs(23)
+                            }
+                            Rectangle {
+                                width: 54; height: 46; radius: 10
+                                opacity: hudDay < 20 ? 1.0 : 0.4
+                                color: hudDayPlusMa.pressed ? cBtnPressed : cBtnBg
+                                border.color: hudDayPlusMa.pressed ? cAccent : cBtnBorder
+                                border.width: 1
+                                Text {
+                                    anchors.centerIn: parent; text: "+"
+                                    color: cTextStrong; font.family: "HKMC_FONT_B"; font.pixelSize: 26
+                                }
+                                MouseArea {
+                                    id: hudDayPlusMa; anchors.fill: parent
+                                    onClicked: {
+                                        if (hudDay >= 20) return;
+                                        playBeep();
+                                        appRoot.adjustHudStep("day", 1);
+                                    }
+                                }
+                            }
+
+                            Item { width: 22; height: 1 }
+
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: tr("Night")
+                                color: cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(21)
+                            }
+                            Rectangle {
+                                width: 54; height: 46; radius: 10
+                                opacity: hudNight > 1 ? 1.0 : 0.4
+                                color: hudNightMinusMa.pressed ? cBtnPressed : cBtnBg
+                                border.color: hudNightMinusMa.pressed ? cAccent : cBtnBorder
+                                border.width: 1
+                                Text {
+                                    anchors.centerIn: parent; text: "-"
+                                    color: cTextStrong; font.family: "HKMC_FONT_B"; font.pixelSize: 26
+                                }
+                                MouseArea {
+                                    id: hudNightMinusMa; anchors.fill: parent
+                                    onClicked: {
+                                        if (hudNight <= 1) return;
+                                        playBeep();
+                                        appRoot.adjustHudStep("night", -1);
+                                    }
+                                }
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 52; horizontalAlignment: Text.AlignHCenter
+                                text: "" + hudNight
+                                color: cTextStrong
+                                font.family: "HKMC_FONT_B"
+                                font.pixelSize: fs(23)
+                            }
+                            Rectangle {
+                                width: 54; height: 46; radius: 10
+                                opacity: hudNight < 20 ? 1.0 : 0.4
+                                color: hudNightPlusMa.pressed ? cBtnPressed : cBtnBg
+                                border.color: hudNightPlusMa.pressed ? cAccent : cBtnBorder
+                                border.width: 1
+                                Text {
+                                    anchors.centerIn: parent; text: "+"
+                                    color: cTextStrong; font.family: "HKMC_FONT_B"; font.pixelSize: 26
+                                }
+                                MouseArea {
+                                    id: hudNightPlusMa; anchors.fill: parent
+                                    onClicked: {
+                                        if (hudNight >= 20) return;
+                                        playBeep();
+                                        appRoot.adjustHudStep("night", 1);
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                            anchors.leftMargin: 32; anchors.rightMargin: 32
+                            height: 1; color: cDivider
+                        }
+                    }
+
+                    // Row 9: Mute Seat Memory "Not available while driving" popup (#175)
+                    Rectangle {
+                        width: parent.width; height: 100
+                        color: appRoot.helpTopic === "mute_ims_osd" ? cRailActiveBg : (muteImsMa.pressed ? cRowPressed : "transparent")
+                        Rectangle { visible: appRoot.helpTopic === "mute_ims_osd"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+
+                        Rectangle {
+                            id: muteImsSwitch
+                            anchors.left: parent.left; anchors.leftMargin: 28
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 40; height: 40; radius: 8
+                            color: muteImsOsd ? cAccent : cSwitchOff
+                            border.width: 1
+                            border.color: muteImsOsd ? cAccent : cBtnBorder
+                            Loader { anchors.fill: parent; active: muteImsOsd; sourceComponent: usmCheckCanvasComp }
+                        }
+
+                        Column {
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: muteImsSwitch.right; anchors.leftMargin: 20
+                            anchors.right: parent.right; anchors.rightMargin: 88
+                            spacing: 4
+
+                            Text {
+                                width: parent.width; elide: Text.ElideRight
+                                fontSizeMode: Text.HorizontalFit; minimumPixelSize: fs(20)
+                                text: tr("Mute seat memory driving popup")
+                                color: cTextStrong
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: 30
+                                height: 40; verticalAlignment: Text.AlignVCenter
+                            }
+                            Text {
+                                width: parent.width; elide: Text.ElideRight
+                                fontSizeMode: Text.HorizontalFit; minimumPixelSize: 16
+                                text: muteImsOsd
+                                      ? tr("Active: hides the seat memory warning while driving")
+                                      : tr("Off: shows stock seat memory popups while driving")
+                                color: muteImsOsd ? cAccent : cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(20)
+                                height: 32; verticalAlignment: Text.AlignVCenter
+                            }
+                        }
+
+                        Rectangle {
+                            anchors.right: parent.right; anchors.rightMargin: 24
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 38; height: 38; radius: 19; z: 2
+                            color: muteImsHelpMa.pressed ? cBtnPressed : (appRoot.helpTopic === "mute_ims_osd" ? cAccent : cBtnBg)
+                            border.color: appRoot.helpTopic === "mute_ims_osd" ? cAccent : cBtnBorder
+                            border.width: 1
+                            Text {
+                                anchors.centerIn: parent; text: "i"
+                                color: appRoot.helpTopic === "mute_ims_osd" ? "#FFFFFF" : cTextSub
+                                font.family: "HKMC_FONT_B"; font.pixelSize: 20
+                            }
+                        }
+                        MouseArea {
+                            id: muteImsHelpMa
+                            width: 84; anchors.right: parent.right
+                            anchors.top: parent.top; anchors.bottom: parent.bottom; z: 3
+                            onClicked: { playBeep(); appRoot.selectHelp("mute_ims_osd"); }
+                        }
+                        MouseArea {
+                            id: muteImsMa
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.rightMargin: 84
+                            anchors.top: parent.top; anchors.bottom: parent.bottom
+                            onClicked: {
+                                playBeep();
+                                appRoot.selectHelp("mute_ims_osd");
+                                runAction(
+                                    tr("Updating seat memory popup setting..."),
+                                    "/api/osd/mute-ims", "extra=" + (muteImsOsd ? "off" : "on")
+                                );
+                            }
+                        }
+
+                        Rectangle {
+                            visible: evFeatures
+                            anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                            anchors.leftMargin: 32; anchors.rightMargin: 32
+                            height: 1; color: cDivider
+                        }
+                    }
+
+                    // Row 10: Kia EV6 Home Screen Silhouette (eco3.0 EV widget) (addioCable#217)
+                    Rectangle {
+                        visible: evFeatures
+                        width: parent.width; height: 100
+                        color: appRoot.helpTopic === "ev6_home" ? cRailActiveBg : (ev6HomeMa.pressed ? cRowPressed : "transparent")
+                        Rectangle { visible: appRoot.helpTopic === "ev6_home"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+
+                        Rectangle {
+                            id: ev6HomeSwitch
+                            anchors.left: parent.left; anchors.leftMargin: 28
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 40; height: 40; radius: 8
+                            color: ev6HomeGraphic ? cAccent : cSwitchOff
+                            border.width: 1
+                            border.color: ev6HomeGraphic ? cAccent : cBtnBorder
+                            Loader { anchors.fill: parent; active: ev6HomeGraphic; sourceComponent: usmCheckCanvasComp }
+                        }
+
+                        Column {
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: ev6HomeSwitch.right; anchors.leftMargin: 20
+                            anchors.right: parent.right; anchors.rightMargin: 88
+                            spacing: 4
+
+                            Text {
+                                width: parent.width; elide: Text.ElideRight
+                                fontSizeMode: Text.HorizontalFit; minimumPixelSize: fs(20)
+                                text: tr("Kia EV6 Home screen graphic")
+                                color: cTextStrong
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: 30
+                                height: 40; verticalAlignment: Text.AlignVCenter
+                            }
+                            Text {
+                                width: parent.width; elide: Text.ElideRight
+                                fontSizeMode: Text.HorizontalFit; minimumPixelSize: 16
+                                text: ev6HomeGraphic
+                                      ? tr("Active: shows the Kia EV6 silhouette on the EV Home tile")
+                                      : tr("Off: uses the stock Home screen vehicle silhouette")
+                                color: ev6HomeGraphic ? cAccent : cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(20)
+                                height: 32; verticalAlignment: Text.AlignVCenter
+                            }
+                        }
+
+                        Rectangle {
+                            anchors.right: parent.right; anchors.rightMargin: 24
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 38; height: 38; radius: 19; z: 2
+                            color: ev6HomeHelpMa.pressed ? cBtnPressed : (appRoot.helpTopic === "ev6_home" ? cAccent : cBtnBg)
+                            border.color: appRoot.helpTopic === "ev6_home" ? cAccent : cBtnBorder
+                            border.width: 1
+                            Text {
+                                anchors.centerIn: parent; text: "i"
+                                color: appRoot.helpTopic === "ev6_home" ? "#FFFFFF" : cTextSub
+                                font.family: "HKMC_FONT_B"; font.pixelSize: 20
+                            }
+                        }
+                        MouseArea {
+                            id: ev6HomeHelpMa
+                            width: 84; anchors.right: parent.right
+                            anchors.top: parent.top; anchors.bottom: parent.bottom; z: 3
+                            onClicked: { playBeep(); appRoot.selectHelp("ev6_home"); }
+                        }
+                        MouseArea {
+                            id: ev6HomeMa
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.rightMargin: 84
+                            anchors.top: parent.top; anchors.bottom: parent.bottom
+                            onClicked: {
+                                playBeep();
+                                appRoot.selectHelp("ev6_home");
+                                runAction(
+                                    tr("Updating Home screen graphic..."),
+                                    "/api/home/ev6", "extra=" + (ev6HomeGraphic ? "off" : "on")
+                                );
+                            }
+                        }
                     }
                 }
             }
@@ -6057,106 +10198,255 @@ Rectangle {
                 color: cDivider
             }
 
-            // Right Contextual Info & Quick Actions Panel
+            // Right Contextual 3D Studio Stage & Quick Actions Panel
             Item {
                 x: 951; y: 0; width: 589; height: parent.height
 
                 Column {
                     visible: appRoot.helpTopic === ""
-                    anchors.top: parent.top; anchors.topMargin: 18
+                    anchors.top: parent.top; anchors.topMargin: 12
                     anchors.left: parent.left; anchors.leftMargin: 32
                     anchors.right: parent.right; anchors.rightMargin: 32
-                    spacing: 12
+                    anchors.bottom: tab2FootRow.top; anchors.bottomMargin: 10
+                    spacing: 10
 
-                    Text {
-                        text: tr("Vehicle Services Status")
-                        color: cTextStrong
-                        font.family: "HKMC_FONT_B"
-                        font.pixelSize: fs(26)
-                        height: 38; verticalAlignment: Text.AlignVCenter
-                    }
-
+                    // Live 3D Studio Stage: Driver Cockpit AR-HUD & Hardware Keys (stage_cockpit.jpg, 640x360 -> 512x288)
                     Rectangle {
-                        width: parent.width; height: 272; radius: 14
-                        color: cCardBg
-                        border.color: cDividerStrong
-                        border.width: 1
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: 512; height: 288; radius: 14
+                        color: "#0A0B0D"
+                        border.color: cDividerStrong; border.width: isDay ? 1 : 0
+                        clip: true
 
-                        Column {
+                        Image {
                             anchors.fill: parent
-                            anchors.leftMargin: 18; anchors.rightMargin: 18
-                            anchors.topMargin: 12; anchors.bottomMargin: 12
-                            spacing: 3
+                            source: "stage_cockpit.jpg"
+                            fillMode: Image.PreserveAspectFit
+                            asynchronous: false
+                            visible: status === Image.Ready
+                        }
 
-                            Repeater {
-                                model: [
-                                    { ev: true, k: tr("Pre-conditioning"), v: precondRunning ? (tr("ACTIVE (%1m)", Math.floor(precondElapsed / 60))) : tr("Off"), hi: precondRunning },
-                                    { k: tr("Ignition auto-heat"), v: autoHeatStatusLabel(), hi: ahEnabled },
-                                    { k: tr("Remote seat heat"), v: seatLevelLabel(rcSeats), hi: rcSeats !== "off" },
-                                    { k: tr("Star (★) button"), v: starModeLabel(starKeyMode) + " / " + starModeLabel(wheelKeyMode), hi: (starKeyMode !== "off" || wheelKeyMode !== "off") },
-                                    { k: tr("Speed Limit Info"), v: sliModeLabel(sliMode), hi: sliMode !== "off" },
-                                    { k: tr("Status bar icons"), v: statusBarBound ? tr("Bound (tmpfs)") : (statusBarEnabled ? tr("Armed") : tr("Off")), hi: statusBarBound },
-                                    { ev: true, k: tr("Split-screen EV"), v: evPanelBound ? (tr("Bound (tmpfs)") + " · " + evPanelSlotLabel(evPanelSlot)) : (evPanelEnabled ? (tr("Armed") + " · " + evPanelSlotLabel(evPanelSlot)) : tr("Off")), hi: evPanelBound },
-                                    { fuel: true, k: tr("Side panel"), v: fuelPanelSlot === "off" ? tr("Off") : (fuelPanelBound ? tr("Bound (tmpfs)") : tr("Armed")) + " · " + evPanelSlotLabel(fuelPanelSlot), hi: fuelPanelBound },
-                                    { fuel: true, k: tr("Service"), v: serviceLeft === null ? "--" : (serviceLeft < 0 ? tr("Overdue") : serviceLeft + " km"), hi: serviceKm !== "off" },
-                                    { k: tr("OTA guard"), v: otaEnabled ? (tr("ON (%1)", otaClientState)) : tr("Off"), hi: otaEnabled }
-                                ].filter(function(o) { return evFeatures ? !o.fuel : !o.ev; })
-                                delegate: Row {
-                                    width: parent ? parent.width : 0
-                                    Text {
-                                        width: parent.width * 0.54
-                                        text: modelData.k
-                                        color: cTextSub
-                                        font.family: "HKMC_FONT_R"; font.pixelSize: fs(20); fontSizeMode: Text.HorizontalFit; minimumPixelSize: 17; height: 28; verticalAlignment: Text.AlignVCenter
-                                        elide: Text.ElideRight
-                                    }
-                                    Text {
-                                        width: parent.width * 0.46
-                                        horizontalAlignment: Text.AlignRight
-                                        text: modelData.v
-                                        color: modelData.hi ? cAccent : cTextStrong
-                                        font.family: modelData.hi ? "HKMC_FONT_B" : "HKMC_FONT_R"
-                                        font.pixelSize: fs(20)
-                                        height: 28; verticalAlignment: Text.AlignVCenter
-                                        fontSizeMode: Text.HorizontalFit
-                                        minimumPixelSize: 17
-                                        elide: Text.ElideRight
-                                    }
+                        Canvas {
+                            id: cockpitStageCanvas
+                            anchors.fill: parent
+                            antialiasing: true
+                            property string stHud: appRoot.hudMode
+                            property string stLka: appRoot.lkaMode
+                            property string stSli: appRoot.sliMode
+                            property bool stFaw: appRoot.fawEnabled
+                            property string stStar: appRoot.starKeyMode
+                            property string stWheel: appRoot.wheelKeyMode
+                            property string stMap: appRoot.mapKeyMode
+                            property string stNav: appRoot.navKeyMode
+                            property string stMedia: appRoot.mediaKeyMode
+                            property string stMode: appRoot.modeKeyMode
+                            property bool stSwap: appRoot.swrcSwap
+                            property string stAccent: appRoot.cAccent
+                            property string stTeal: appRoot.cTeal
+                            onStHudChanged: requestPaint()
+                            onStLkaChanged: requestPaint()
+                            onStSliChanged: requestPaint()
+                            onStFawChanged: requestPaint()
+                            onStStarChanged: requestPaint()
+                            onStWheelChanged: requestPaint()
+                            onStMapChanged: requestPaint()
+                            onStNavChanged: requestPaint()
+                            onStMediaChanged: requestPaint()
+                            onStModeChanged: requestPaint()
+                            onStSwapChanged: requestPaint()
+                            onStAccentChanged: requestPaint()
+                            onStTealChanged: requestPaint()
+                            Component.onCompleted: requestPaint()
+
+                            onPaint: {
+                                var ctx = getContext("2d");
+                                var W = width, H = height;
+                                ctx.clearRect(0, 0, W, H);
+
+                                // 1. Frameless windshield AR-HUD at (236/640, 58/360)
+                                var hx = W * 236 / 640, hy = H * 58 / 360;
+                                var hudAlpha = (stHud === "off") ? 0.30 : 0.92;
+                                ctx.save();
+                                ctx.globalAlpha = hudAlpha;
+
+                                // Subtle HUD ambient projection glow
+                                var hg = ctx.createRadialGradient(hx, hy, 4, hx, hy, 56);
+                                hg.addColorStop(0.0, appRoot.hexToCssRgba(stAccent, 0.24));
+                                hg.addColorStop(1.0, appRoot.hexToCssRgba(stAccent, 0.0));
+                                ctx.fillStyle = hg;
+                                ctx.beginPath(); ctx.arc(hx, hy, 56, 0, Math.PI * 2); ctx.fill();
+
+                                // Lane lines (teal when LKA override active, muted otherwise)
+                                ctx.strokeStyle = (stLka !== "off") ? stTeal : "rgba(255, 255, 255, 0.35)";
+                                ctx.lineWidth = 1.8;
+                                ctx.beginPath();
+                                ctx.moveTo(hx - 32, hy + 18); ctx.lineTo(hx - 14, hy - 10);
+                                ctx.moveTo(hx + 32, hy + 18); ctx.lineTo(hx + 14, hy - 10);
+                                ctx.stroke();
+
+                                // Speed readout
+                                ctx.fillStyle = "#FFFFFF";
+                                ctx.font = "15px sans-serif";
+                                ctx.textAlign = "center";
+                                ctx.fillText("108", hx, hy + 6);
+
+                                // Speed-limit "50" circle with mute slash when SLI active
+                                var sx = hx + 46, sy = hy;
+                                ctx.strokeStyle = (stSli !== "off") ? "#EF5350" : "rgba(255, 255, 255, 0.45)";
+                                ctx.lineWidth = 2.0;
+                                ctx.beginPath(); ctx.arc(sx, sy, 11, 0, Math.PI * 2); ctx.stroke();
+                                ctx.fillStyle = "#FFFFFF";
+                                ctx.font = "10px sans-serif";
+                                ctx.fillText("50", sx, sy + 3.5);
+                                if (stSli !== "off") {
+                                    ctx.strokeStyle = stAccent;
+                                    ctx.lineWidth = 2.2;
+                                    ctx.beginPath();
+                                    ctx.moveTo(sx - 9, sy + 9); ctx.lineTo(sx + 9, sy - 9);
+                                    ctx.stroke();
                                 }
+                                ctx.restore();
+
+                                // 2. Illuminated hardware key rims + dashed callout lines
+                                function drawKeyCallout(nx, ny, lx, ly, label, active) {
+                                    var x = W * nx / 640, y = H * ny / 360;
+                                    var tx = W * lx / 640, ty = H * ly / 360;
+                                    if (active) {
+                                        var kg = ctx.createRadialGradient(x, y, 2, x, y, 18);
+                                        kg.addColorStop(0.0, appRoot.hexToCssRgba(stAccent, 0.48));
+                                        kg.addColorStop(1.0, appRoot.hexToCssRgba(stAccent, 0.0));
+                                        ctx.fillStyle = kg;
+                                        ctx.beginPath(); ctx.arc(x, y, 18, 0, Math.PI * 2); ctx.fill();
+                                    }
+                                    ctx.strokeStyle = active ? stAccent : "rgba(255, 255, 255, 0.36)";
+                                    ctx.lineWidth = active ? 2.0 : 1.2;
+                                    ctx.beginPath(); ctx.arc(x, y, 8, 0, Math.PI * 2); ctx.stroke();
+
+                                    // Dashed callout connector
+                                    ctx.save();
+                                    ctx.strokeStyle = active ? stAccent : "rgba(255, 255, 255, 0.28)";
+                                    ctx.lineWidth = 1.0;
+                                    if (ctx.setLineDash) ctx.setLineDash([3, 3]);
+                                    ctx.beginPath(); ctx.moveTo(x, y - 9); ctx.lineTo(tx, ty + 5); ctx.stroke();
+                                    ctx.restore();
+
+                                    ctx.fillStyle = active ? "#FFFFFF" : "rgba(230, 233, 238, 0.65)";
+                                    ctx.font = "12px sans-serif";
+                                    ctx.textAlign = "center";
+                                    ctx.fillText(label, tx, ty);
+                                }
+
+                                drawKeyCallout(301, 210, 286, 154, "★ Wheel", stWheel !== "off" || stMode !== "off" || stSwap);
+                                drawKeyCallout(386, 254, 378, 186, "MAP", stMap !== "off" || stNav !== "off");
+                                drawKeyCallout(454, 254, 464, 186, "★ Console", stStar !== "off" || stMedia !== "off");
+                                drawKeyCallout(507, 264, 548, 198, "TUNE", false);
                             }
                         }
                     }
 
-                    Text {
-                        visible: evFeatures
+                    // Compact hairline Vehicle Services Status readout
+                    Flickable {
                         width: parent.width
-                        text: tr("Manual pre-conditioning sends CAN 0x4ED/0x0C7 frames (auto-stops after 30 min). Requires Battery conditioning mode ON in EV settings and pack < ~21 C.")
-                        color: cText
-                        font.family: "HKMC_FONT_R"
-                        font.pixelSize: 19  // no fs(): four lines just fit above the buttons
-                        lineHeightMode: Text.FixedHeight; lineHeight: 23
-                        wrapMode: Text.WordWrap
-                    }
-                    Text {
-                        visible: !evFeatures
-                        width: parent.width
-                        text: tr("Tip: Tap any setting name on the left for a detailed option guide.")
-                        color: cTextSub
-                        font.family: "HKMC_FONT_R"
-                        font.pixelSize: fs(18)
-                        wrapMode: Text.WordWrap
+                        height: parent.height - 298
+                        contentWidth: width
+                        contentHeight: tab2InfoCol.height
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+
+                        Column {
+                            id: tab2InfoCol
+                            width: parent.width
+                            spacing: 6
+
+                            Text {
+                                text: tr("Vehicle Services Status")
+                                color: cTextStrong
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(21)
+                                height: 28; verticalAlignment: Text.AlignVCenter
+                            }
+
+                            Column {
+                                width: parent.width
+                                spacing: 0
+
+                                Repeater {
+                                    model: [
+                                        { ev: true, k: tr("Pre-conditioning"), v: precondRunning ? (tr("ACTIVE (%1m)", Math.floor(precondElapsed / 60))) : tr("Off"), hi: precondRunning },
+                                        { k: tr("Ignition auto-heat"), v: autoHeatStatusLabel(), hi: ahEnabled },
+                                        { k: tr("Remote seat heat"), v: seatLevelLabel(rcSeats), hi: rcSeats !== "off" },
+                                        { k: tr("Star (★) button"), v: starModeLabel(starKeyMode) + " / " + starModeLabel(wheelKeyMode), hi: (starKeyMode !== "off" || wheelKeyMode !== "off") },
+                                        { k: tr("Speed Limit Info"), v: sliModeLabel(sliMode), hi: sliMode !== "off" },
+                                        { k: tr("Attention warning"), v: fawEnabled ? tr("Auto-off") : tr("Off"), hi: fawEnabled },
+                                        { k: tr("Lane safety"), v: lkaMode === "disable" ? tr("Off") : (lkaMode === "warn" ? tr("Warning Only") : tr("Stock")), hi: lkaMode !== "off" },
+                                        { k: tr("Status bar icons"), v: statusBarBound ? tr("Bound (tmpfs)") : (statusBarEnabled ? tr("Armed") : tr("Off")), hi: statusBarBound },
+                                        { ev: true, k: tr("Split-screen EV"), v: evPanelBound ? (tr("Bound (tmpfs)") + " · " + evPanelSlotLabel(evPanelSlot)) : (evPanelEnabled ? (tr("Armed") + " · " + evPanelSlotLabel(evPanelSlot)) : tr("Off")), hi: evPanelBound },
+                                        { fuel: true, k: tr("Side panel"), v: fuelPanelSlot === "off" ? tr("Off") : (fuelPanelBound ? tr("Bound (tmpfs)") : tr("Armed")) + " · " + evPanelSlotLabel(fuelPanelSlot), hi: fuelPanelBound },
+                                        { fuel: true, k: tr("Service"), v: serviceLeft === null ? "--" : (serviceLeft < 0 ? tr("Overdue") : serviceLeft + " km"), hi: serviceKm !== "off" },
+                                        { k: tr("OTA guard"), v: otaEnabled ? (tr("ON (%1)", otaClientState)) : tr("Off"), hi: otaEnabled }
+                                    ].filter(function(o) { return evFeatures ? !o.fuel : !o.ev; })
+                                    delegate: Item {
+                                        width: parent ? parent.width : 0
+                                        height: 28
+                                        Row {
+                                            anchors.fill: parent
+                                            Text {
+                                                width: parent.width * 0.54
+                                                text: modelData.k
+                                                color: cTextSub
+                                                font.family: "HKMC_FONT_R"; font.pixelSize: fs(18); fontSizeMode: Text.HorizontalFit; minimumPixelSize: 15; height: 26; verticalAlignment: Text.AlignVCenter
+                                                elide: Text.ElideRight
+                                            }
+                                            Text {
+                                                width: parent.width * 0.46
+                                                horizontalAlignment: Text.AlignRight
+                                                text: modelData.v
+                                                color: modelData.hi ? cAccent : cTextStrong
+                                                font.family: "HKMC_FONT_R"
+                                                font.pixelSize: fs(18)
+                                                height: 26; verticalAlignment: Text.AlignVCenter
+                                                fontSizeMode: Text.HorizontalFit
+                                                minimumPixelSize: 15
+                                                elide: Text.ElideRight
+                                            }
+                                        }
+                                        Rectangle { anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right; height: 1; color: cDivider }
+                                    }
+                                }
+                            }
+
+                            Text {
+                                visible: evFeatures
+                                width: parent.width
+                                text: tr("Manual pre-conditioning sends CAN 0x4ED/0x0C7 frames (auto-stops after 30 min). Requires Battery conditioning mode ON in EV settings and pack < ~21 C.")
+                                color: cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: 17
+                                wrapMode: Text.WordWrap
+                            }
+                            Text {
+                                visible: !evFeatures
+                                width: parent.width
+                                text: tr("Tip: Tap any setting name on the left for a detailed option guide.")
+                                color: cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(17)
+                                wrapMode: Text.WordWrap
+                            }
+                        }
                     }
                 }
 
                 Row {
+                    id: tab2FootRow
                     visible: appRoot.helpTopic === ""
                     anchors.left: parent.left; anchors.leftMargin: 32
                     anchors.right: parent.right; anchors.rightMargin: 32
-                    anchors.bottom: parent.bottom; anchors.bottomMargin: 22
-                    spacing: 14
+                    anchors.bottom: parent.bottom; anchors.bottomMargin: 16
+                    spacing: 12
 
                     Rectangle {
-                        width: (parent.width - 14) / 2; height: 64; radius: 14
+                        width: (parent.width - 12) / 2; height: 56; radius: 12
                         color: cpFrontMa.pressed ? cBtnPressed : cBtnBg
                         border.color: cpFrontMa.pressed ? cAccent : cBtnBorder
                         border.width: 1
@@ -6165,13 +10455,13 @@ Rectangle {
                             text: tr("Open CarPlay")
                             color: cpFrontMa.pressed ? cAccent : cText
                             font.family: "HKMC_FONT_R"
-                            font.pixelSize: fs(25)
+                            font.pixelSize: fs(23)
                             width: parent.width - 16
                             height: parent.height
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                             fontSizeMode: Text.HorizontalFit
-                            minimumPixelSize: 22
+                            minimumPixelSize: 19
                         }
                         MouseArea {
                             id: cpFrontMa; anchors.fill: parent
@@ -6183,7 +10473,7 @@ Rectangle {
                     }
 
                     Rectangle {
-                        width: (parent.width - 14) / 2; height: 64; radius: 14
+                        width: (parent.width - 12) / 2; height: 56; radius: 12
                         color: popTestMa.pressed ? cBtnPressed : cBtnBg
                         border.color: popTestMa.pressed ? cAccent : cBtnBorder
                         border.width: 1
@@ -6192,13 +10482,13 @@ Rectangle {
                             text: tr("Test Pop-up")
                             color: popTestMa.pressed ? cAccent : cText
                             font.family: "HKMC_FONT_R"
-                            font.pixelSize: fs(25)
+                            font.pixelSize: fs(23)
                             width: parent.width - 16
                             height: parent.height
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                             fontSizeMode: Text.HorizontalFit
-                            minimumPixelSize: 22
+                            minimumPixelSize: 19
                         }
                         MouseArea {
                             id: popTestMa; anchors.fill: parent
@@ -6223,7 +10513,7 @@ Rectangle {
         // TAB 2b: DRIVE HISTORY (petrol, diesel & hybrid, opened from the Vehicle tab)
         // =====================================================================
         Item {
-            visible: appRoot.currentTab === 2 && drivesShown
+            visible: appRoot.currentTab === 2 && drivesShown && !ddOpen
             anchors.fill: parent
 
             ListView {
@@ -6267,7 +10557,7 @@ Rectangle {
                     }
                     Rectangle {
                         anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                        anchors.leftMargin: 32; anchors.rightMargin: 32
+                        anchors.leftMargin: 20; anchors.rightMargin: 20
                         height: 1; color: cDivider
                     }
                 }
@@ -6483,6 +10773,285 @@ Rectangle {
         }
 
         // =====================================================================
+        // TAB 2c: DRIVE DATA (beta, opened from the Vehicle tab)
+        // =====================================================================
+        Item {
+            visible: appRoot.currentTab === 2 && ddOpen
+            anchors.fill: parent
+
+            // G meter: the dot goes up when the car speeds up, down when it brakes, and to the side it turns to
+            Item {
+                id: ddMeter
+                x: 36; y: 70; width: 380; height: 380
+                property bool live: ddFresh && typeof ddLive.ax === "number" && typeof ddLive.ay === "number"
+                property real gx: live ? -ddLive.ay / 9.81 : 0
+                property real gy: live ? -ddLive.ax / 9.81 : 0
+                property real over: Math.max(1, Math.sqrt(gx * gx + gy * gy))   // the edge is 1 g
+
+                Rectangle { anchors.fill: parent; radius: width / 2; color: cCardBg; border.color: cDividerStrong; border.width: 2 }
+                Rectangle { anchors.centerIn: parent; width: parent.width / 2; height: width; radius: width / 2; color: "transparent"; border.color: cDivider; border.width: 2 }
+                Rectangle { anchors.centerIn: parent; width: parent.width - 4; height: 1; color: cDivider }
+                Rectangle { anchors.centerIn: parent; width: 1; height: parent.height - 4; color: cDivider }
+                Text { x: parent.width * 0.75 + 6; y: parent.height / 2; text: "0.5"; color: cTextSub; font.family: "HKMC_FONT_R"; font.pixelSize: 18 }
+                Text { x: parent.width - 24; y: parent.height / 2; text: "1"; color: cTextSub; font.family: "HKMC_FONT_R"; font.pixelSize: 18 }
+                Rectangle {
+                    visible: ddMeter.live
+                    width: 40; height: 40; radius: 20
+                    color: cAccent
+                    x: parent.width / 2 * (1 + ddMeter.gx / ddMeter.over) - 20
+                    y: parent.height / 2 * (1 + ddMeter.gy / ddMeter.over) - 20
+                    Behavior on x { NumberAnimation { duration: 300 } }
+                    Behavior on y { NumberAnimation { duration: 300 } }
+                }
+            }
+            Text {
+                x: 36; y: 28; width: 380; height: 36
+                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                text: tr("Acceleration"); color: cTextSub
+                font.family: "HKMC_FONT_R"; font.pixelSize: fs(22); fontSizeMode: Text.HorizontalFit; minimumPixelSize: 17
+            }
+            Text {
+                x: 36; y: 456; width: 380; height: 36
+                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                text: tr("Braking"); color: cTextSub
+                font.family: "HKMC_FONT_R"; font.pixelSize: fs(22); fontSizeMode: Text.HorizontalFit; minimumPixelSize: 17
+            }
+
+            Grid {
+                x: 446; y: 22; columns: 2; spacing: 12
+
+                Repeater {
+                    model: 8
+                    Rectangle {
+                        property var t: ddTiles[index]
+                        width: 232; height: 115; radius: 14
+                        color: cCardBg
+                        border.color: cDividerStrong; border.width: 1
+                        Text {
+                            x: 16; y: 8; width: parent.width - 32; height: 28
+                            text: parent.t.k; color: cTextSub
+                            font.family: "HKMC_FONT_R"; font.pixelSize: fs(20)
+                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 15; elide: Text.ElideRight
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        Text {
+                            id: ddVal
+                            visible: !parent.t.no
+                            x: 16; y: 36; height: 48; verticalAlignment: Text.AlignVCenter
+                            text: parent.t.v; color: cTextStrong
+                            font.family: "HKMC_FONT_B"; font.pixelSize: 42
+                        }
+                        Text {
+                            visible: ddVal.visible && parent.t.v !== "--"
+                            anchors.left: ddVal.right; anchors.leftMargin: 8; anchors.baseline: ddVal.baseline
+                            text: parent.t.u; color: cTextSub
+                            font.family: "HKMC_FONT_R"; font.pixelSize: 21
+                        }
+                        Text {
+                            visible: !parent.t.no && typeof parent.t.n === "number"
+                            x: 16; y: 83; width: parent.width - 32; height: 24
+                            text: tr("Hard: %1", parent.t.n); color: cTextSub
+                            font.family: "HKMC_FONT_R"; font.pixelSize: 18
+                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 15
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        Text {
+                            visible: !!parent.t.no
+                            x: 16; y: 38; width: parent.width - 32; height: 68
+                            text: tr("Not available in this car"); color: cTextSub
+                            font.family: "HKMC_FONT_R"; font.pixelSize: fs(20)
+                            wrapMode: Text.WordWrap; verticalAlignment: Text.AlignVCenter
+                            fontSizeMode: Text.Fit; minimumPixelSize: 16
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                x: 950; y: 0; width: 1; height: parent.height
+                color: cDivider
+            }
+
+            Item {
+                x: 951; y: 0; width: 589; height: parent.height
+
+                Column {
+                    anchors.top: parent.top; anchors.topMargin: 14
+                    anchors.left: parent.left; anchors.leftMargin: 32
+                    anchors.right: parent.right; anchors.rightMargin: 32
+                    spacing: 12
+
+                    Item {
+                        width: parent.width; height: 52
+
+                        Text {
+                            anchors.left: parent.left
+                            anchors.right: ddBackBtn.left; anchors.rightMargin: 12
+                            height: parent.height; verticalAlignment: Text.AlignVCenter
+                            text: tr("Drive data (beta)")
+                            color: cTextStrong
+                            font.family: "HKMC_FONT_B"
+                            font.pixelSize: fs(26)
+                            fontSizeMode: Text.HorizontalFit
+                            minimumPixelSize: 20
+                            elide: Text.ElideRight
+                        }
+                        Rectangle {
+                            id: ddBackBtn
+                            anchors.right: parent.right
+                            width: 160; height: 52; radius: 12
+                            color: ddBackMa.pressed ? cBtnPressed : cBtnBg
+                            border.color: ddBackMa.pressed ? cAccent : cBtnBorder
+                            border.width: 1
+                            Text {
+                                anchors.centerIn: parent
+                                text: "‹  " + tr("Back")
+                                color: ddBackMa.pressed ? cAccent : cText
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(22)
+                                width: parent.width - 16; height: parent.height
+                                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                fontSizeMode: Text.HorizontalFit
+                                minimumPixelSize: 18
+                            }
+                            MouseArea { id: ddBackMa; anchors.fill: parent; onClicked: { playBeep(); ddOpen = false; } }
+                        }
+                    }
+
+                    Rectangle {
+                        width: parent.width; height: 64; radius: 14
+                        color: ddSwMa.pressed ? cBtnPressed : cCardBg
+                        border.color: cDividerStrong
+                        border.width: 1
+
+                        Text {
+                            anchors.left: parent.left; anchors.leftMargin: 18
+                            anchors.right: ddSwitch.left; anchors.rightMargin: 12
+                            height: parent.height; verticalAlignment: Text.AlignVCenter
+                            text: tr("Read drive data")
+                            color: cTextStrong
+                            font.family: "HKMC_FONT_R"
+                            font.pixelSize: fs(24)
+                            fontSizeMode: Text.HorizontalFit
+                            minimumPixelSize: 18
+                            elide: Text.ElideRight
+                        }
+                        Rectangle {
+                            id: ddSwitch
+                            anchors.right: parent.right; anchors.rightMargin: 14
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 92; height: 44; radius: 22
+                            color: ddOn ? cAccent : cSwitchOff
+                            Rectangle {
+                                width: 34; height: 34; radius: 17
+                                y: 5
+                                x: ddOn ? 53 : 5
+                                color: "#FFFFFF"
+                                Behavior on x { NumberAnimation { duration: 150 } }
+                            }
+                        }
+                        MouseArea {
+                            id: ddSwMa; anchors.fill: parent
+                            onClicked: {
+                                playBeep();
+                                runAction(tr("Drive data (beta)") + "...", "/api/drive-data/set", "extra=" + (ddOn ? "off" : "on"));
+                            }
+                        }
+                    }
+
+                    Text {
+                        width: parent.width
+                        text: !ddOn ? tr("Nothing is read or calculated.") : ddFresh ? tr("The car is sending data.") : tr("Waiting for CAN data")
+                        color: ddOn && !ddFresh ? cWarn : cText
+                        font.family: "HKMC_FONT_R"
+                        font.pixelSize: fs(20)
+                        wrapMode: Text.WordWrap
+                    }
+                    Text {
+                        width: parent.width
+                        text: tr("Decoded from the car's CAN data and checked on one recording of a drive in an Inster. Not yet confirmed on other cars.")
+                        color: cText
+                        font.family: "HKMC_FONT_R"
+                        font.pixelSize: fs(19)
+                        wrapMode: Text.WordWrap
+                    }
+                    Text {
+                        visible: ddFuel
+                        width: parent.width
+                        text: tr("Fuel is an estimate. The peaks and times are those of this drive.")
+                        color: cTextSub
+                        font.family: "HKMC_FONT_R"
+                        font.pixelSize: fs(19)
+                        wrapMode: Text.WordWrap
+                    }
+                    Rectangle {
+                        visible: ddFuel
+                        width: parent.width; height: 146; radius: 14
+                        color: cCardBg
+                        border.color: ddPriceEdited ? cWarn : cDividerStrong
+                        border.width: 1
+
+                        Text {
+                            x: 18; y: 8; width: parent.width - 36; height: 30
+                            text: tr("Fuel price per litre: tap a digit to change it")
+                            color: cTextSub
+                            font.family: "HKMC_FONT_R"; font.pixelSize: fs(20)
+                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 15; elide: Text.ElideRight
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        Row {
+                            x: 18; y: 48; spacing: 6
+
+                            Repeater {
+                                model: 5
+                                Item {
+                                    width: index === 3 ? 66 : 54; height: 80
+                                    Text {
+                                        visible: index === 3
+                                        x: 0; y: 34; text: "."; color: cTextStrong
+                                        font.family: "HKMC_FONT_B"; font.pixelSize: 34
+                                    }
+                                    Rectangle {
+                                        anchors.right: parent.right
+                                        width: 54; height: 80; radius: 10
+                                        color: ddDigMa.pressed ? cBtnPressed : cBtnBg
+                                        border.color: cBtnBorder; border.width: 1
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: "" + ddDigits[index]; color: cTextStrong
+                                            font.family: "HKMC_FONT_B"; font.pixelSize: 34
+                                        }
+                                        MouseArea { id: ddDigMa; anchors.fill: parent; onClicked: { playBeep(); ddTapDigit(index); } }
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                width: 78; height: 80; radius: 10
+                                color: ddCurMa.pressed ? cBtnPressed : cBtnBg
+                                border.color: cBtnBorder; border.width: 1
+                                Text { anchors.centerIn: parent; text: ddCur; color: cText; font.family: "HKMC_FONT_R"; font.pixelSize: 24 }
+                                MouseArea { id: ddCurMa; anchors.fill: parent; onClicked: { playBeep(); ddTapCur(); } }
+                            }
+                            Rectangle {
+                                visible: ddPriceEdited
+                                width: 100; height: 80; radius: 10
+                                color: ddSaveMa.pressed ? cAccentPressed : cAccent
+                                Text {
+                                    anchors.centerIn: parent; text: tr("Save"); color: "#FFFFFF"
+                                    font.family: "HKMC_FONT_B"; font.pixelSize: fs(22)
+                                    width: parent.width - 12; height: parent.height
+                                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: 15
+                                }
+                                MouseArea { id: ddSaveMa; anchors.fill: parent; onClicked: { playBeep(); ddSavePrice(); } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // =====================================================================
         // TAB 3: WI-FI DETAILS
         // =====================================================================
         Item {
@@ -6500,14 +11069,18 @@ Rectangle {
 
                     Text {
                         anchors.left: parent.left
+                        anchors.right: wifiInfoBtnsRow.left; anchors.rightMargin: 16
                         anchors.verticalCenter: parent.verticalCenter
                         text: tr("Wi-Fi Network Info (%1)", wifiIface)
                         color: cTextStrong
                         font.family: "HKMC_FONT_B"
                         font.pixelSize: 32
+                        fontSizeMode: Text.HorizontalFit; minimumPixelSize: 22
+                        elide: Text.ElideRight
                     }
 
                     Row {
+                        id: wifiInfoBtnsRow
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 12
@@ -6525,7 +11098,7 @@ Rectangle {
                             }
                             MouseArea {
                                 id: dRefMa; anchors.fill: parent
-                                onClicked: { playBeep(); fetchStatus(); showToast(tr("Wi-Fi details refreshed."), false); }
+                                onClicked: { playBeep(); refreshByDriver(tr("Wi-Fi details refreshed.")); }
                             }
                         }
 
@@ -6638,14 +11211,18 @@ Rectangle {
 
                     Text {
                         anchors.left: parent.left
+                        anchors.right: wifiNetBtnsRow.left; anchors.rightMargin: 16
                         anchors.verticalCenter: parent.verticalCenter
                         text: showSavedOnly ? tr("Saved Wi-Fi Networks") : tr("Available Wi-Fi Networks")
                         color: cTextStrong
                         font.family: "HKMC_FONT_B"
                         font.pixelSize: 32
+                        fontSizeMode: Text.HorizontalFit; minimumPixelSize: 22
+                        elide: Text.ElideRight
                     }
 
                     Row {
+                        id: wifiNetBtnsRow
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 12
@@ -6857,7 +11434,7 @@ Rectangle {
                                 color: pwdMa.pressed ? cBtnPressed : cBtnBg
                                 border.color: pwdMa.pressed ? cAccent : cBtnBorder
                                 border.width: 1
-                                Text { anchors.centerIn: parent; text: "Password"; color: cText; font.family: "HKMC_FONT_R"; font.pixelSize: fs(22); width: parent.width - 16; height: parent.height; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 19 }
+                                Text { anchors.centerIn: parent; text: tr("Password"); color: cText; font.family: "HKMC_FONT_R"; font.pixelSize: fs(22); width: parent.width - 16; height: parent.height; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 19 }
                                 MouseArea {
                                     id: pwdMa; anchors.fill: parent
                                     onClicked: { playBeep(); openPasswordKeyboard(model.ssid); }
@@ -7251,6 +11828,15 @@ Rectangle {
                             }
 
                             Rectangle {
+                                visible: logsModel.count > 0
+                                width: 160; height: 48; radius: 10
+                                color: logClrMa.pressed ? cBtnPressed : cBtnBg
+                                border.color: cBtnBorder; border.width: 1
+                                Text { anchors.centerIn: parent; text: tr("Delete all"); color: cDanger; font.family: "HKMC_FONT_R"; font.pixelSize: fs(21); width: parent.width - 16; height: parent.height; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 16 }
+                                MouseArea { id: logClrMa; anchors.fill: parent; onClicked: { playBeep(); logsModalVisible = true; } }
+                            }
+
+                            Rectangle {
                                 width: 218; height: 48; radius: 10
                                 color: logExpMa.pressed ? cAccentPressed : cAccent
                                 Text { anchors.centerIn: parent; text: tr("Export All to USB"); color: "#FFFFFF"; font.family: "HKMC_FONT_B"; font.pixelSize: fs(21); width: parent.width - 16; height: parent.height; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 16 }
@@ -7312,16 +11898,18 @@ Rectangle {
 
                     // Toggle Row
                     Rectangle {
-                        width: parent.width; height: 100
+                        width: parent.width; height: 80
                         color: canTogMa.pressed ? cRowPressed : "transparent"
 
                         Column {
                             anchors.verticalCenter: parent.verticalCenter
-                            anchors.left: parent.left; anchors.leftMargin: 32
-                            anchors.right: canSwitch.left; anchors.rightMargin: 20
+                            anchors.left: canSwitch.right; anchors.leftMargin: 20
+                            anchors.right: parent.right; anchors.rightMargin: 88
                             spacing: 0
 
                             Text {
+                                width: parent.width; elide: Text.ElideRight
+                                fontSizeMode: Text.HorizontalFit; minimumPixelSize: fs(20)
                                 text: tr("CAN Bus Logging")
                                 color: cTextStrong
                                 font.family: "HKMC_FONT_R"; font.pixelSize: 30
@@ -7343,18 +11931,13 @@ Rectangle {
 
                         Rectangle {
                             id: canSwitch
-                            anchors.right: parent.right; anchors.rightMargin: 32
+                            anchors.left: parent.left; anchors.leftMargin: 28
                             anchors.verticalCenter: parent.verticalCenter
-                            width: 104; height: 50; radius: 25
+                            width: 40; height: 40; radius: 8
                             color: canLogRunning ? cDanger : cSwitchOff
-
-                            Rectangle {
-                                width: 40; height: 40; radius: 20
-                                y: 5
-                                x: canLogRunning ? 59 : 5
-                                color: "#FFFFFF"
-                                Behavior on x { NumberAnimation { duration: 150 } }
-                            }
+                            border.width: 1
+                            border.color: canLogRunning ? cDanger : cBtnBorder
+                            Loader { anchors.fill: parent; active: canLogRunning; sourceComponent: usmCheckCanvasComp }
                         }
 
                         Rectangle {
@@ -7384,32 +11967,103 @@ Rectangle {
                         }
                     }
 
+                    // Radio recording: D-Bus of the car's own radio, with the CAN logger beside it
+                    Rectangle {
+                        width: parent.width; height: 80
+                        color: radTogMa.pressed ? cRowPressed : "transparent"
+
+                        Column {
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: radSwitch.right; anchors.leftMargin: 20
+                            anchors.right: parent.right; anchors.rightMargin: 88
+                            spacing: 0
+
+                            Text {
+                                width: parent.width; elide: Text.ElideRight
+                                fontSizeMode: Text.HorizontalFit; minimumPixelSize: fs(20)
+                                text: tr("Radio Recording")
+                                color: cTextStrong
+                                font.family: "HKMC_FONT_R"; font.pixelSize: 30
+                                height: 40; verticalAlignment: Text.AlignVCenter
+                            }
+                            Text {
+                                text: radioLogRunning
+                                      ? (radioLogFile + " · " + formatBytes(radioLogSize))
+                                      : tr("Off — records the car's radio app and CAN (10 min)")
+                                color: radioLogRunning ? cDanger : cTextSub
+                                font.family: radioLogRunning ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                font.pixelSize: fs(20)
+                                height: 32; verticalAlignment: Text.AlignVCenter
+                                fontSizeMode: Text.HorizontalFit
+                                minimumPixelSize: 17
+                                elide: Text.ElideMiddle; width: parent.width
+                            }
+                        }
+
+                        Rectangle {
+                            id: radSwitch
+                            anchors.left: parent.left; anchors.leftMargin: 28
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 40; height: 40; radius: 8
+                            color: radioLogRunning ? cDanger : cSwitchOff
+                            border.width: 1
+                            border.color: radioLogRunning ? cDanger : cBtnBorder
+                            Loader { anchors.fill: parent; active: radioLogRunning; sourceComponent: usmCheckCanvasComp }
+                        }
+
+                        Rectangle {
+                            anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                            anchors.leftMargin: 32; anchors.rightMargin: 32
+                            height: 1; color: cDivider
+                        }
+
+                        MouseArea {
+                            id: radTogMa; anchors.fill: parent
+                            onClicked: {
+                                playBeep();
+                                if (radioLogRunning) {
+                                    runAction(
+                                        tr("Stopping radio recording..."),
+                                        "/api/radiolog/stop", "",
+                                        function() { refreshCanPreview(); }
+                                    );
+                                } else {
+                                    runAction(
+                                        tr("Starting radio recording..."),
+                                        "/api/radiolog/start", "",
+                                        function() { refreshCanPreview(); }
+                                    );
+                                }
+                            }
+                        }
+                    }
+
                     // Event Markers Section
                     Item {
-                        width: parent.width; height: 278
+                        width: parent.width; height: 218
 
                         Column {
                             anchors.fill: parent
                             anchors.leftMargin: 32; anchors.rightMargin: 32
-                            anchors.topMargin: 16
-                            spacing: 11
+                            anchors.topMargin: 10
+                            spacing: 8
 
                             Text {
                                 text: tr("Drop Event Marker (MARK)")
                                 color: cTextStrong
                                 font.family: "HKMC_FONT_B"; font.pixelSize: fs(24)
-                                height: 36; verticalAlignment: Text.AlignVCenter
+                                height: 32; verticalAlignment: Text.AlignVCenter
                             }
 
                             Grid {
                                 columns: 2
-                                spacing: 11
+                                spacing: 8
                                 width: parent.width
 
                                 Repeater {
                                     model: ["Test", "Climate", "Lights", "Gear"]
                                     delegate: Rectangle {
-                                        width: (parent.width - 11) / 2; height: 54; radius: 12
+                                        width: (parent.width - 8) / 2; height: 46; radius: 12
                                         color: mkMa.pressed ? cBtnPressed : cBtnBg
                                         border.color: canLogRunning ? cAccent : cBtnBorder
                                         border.width: 1
@@ -7434,7 +12088,7 @@ Rectangle {
                             }
 
                             Rectangle {
-                                width: parent.width; height: 54; radius: 12
+                                width: parent.width; height: 46; radius: 12
                                 color: mkCustMa.pressed ? cBtnPressed : cBtnBg
                                 border.color: canLogRunning ? cAccent : cBtnBorder
                                 border.width: 1
@@ -7569,7 +12223,7 @@ Rectangle {
                             Text { anchors.centerIn: parent; text: tr("Rescan USB"); color: cText; font.family: "HKMC_FONT_R"; font.pixelSize: fs(20); width: parent.width - 16; height: parent.height; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 17 }
                             MouseArea {
                                 id: usbScanMa; anchors.fill: parent
-                                onClicked: { playBeep(); fetchUsbFiles(); showToast(tr("USB drives rescanned."), false); }
+                                onClicked: { playBeep(); fetchUsbFiles(true); }
                             }
                         }
                         Rectangle { anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right; height: 1; color: cDivider }
@@ -7825,7 +12479,7 @@ Rectangle {
                             Text {
                                 width: parent.width
                                 elide: Text.ElideRight
-                                text: tr(modelData.label)
+                                text: modelData.id === "stock" ? bootLogoLabel("stock") : tr(modelData.label)
                                 color: parent.parent.sel ? cAccent : cTextStrong
                                 font.family: parent.parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
                                 font.pixelSize: fs(27)
@@ -7843,7 +12497,7 @@ Rectangle {
                                          : (bootLogoCachedBytes > 0
                                             ? (tr("Cached: custom_boot.mp4 (%1)", formatBytes(bootLogoCachedBytes)))
                                             : tr("Insert USB stick with .mp4 (< 50 MB)")))
-                                      : modelData.sub
+                                      : (modelData.id === "stock" && bootLogoTarget ? bootLogoTarget : modelData.sub)
                                 color: (parent.parent.isUsbRow && parent.parent.usbAvail) ? cTeal : cTextSub
                                 font.family: "HKMC_FONT_R"
                                 font.pixelSize: fs(19)
@@ -7941,7 +12595,7 @@ Rectangle {
 
                         Text {
                             width: parent.width
-                            text: tr("Overrides /app/bin/hyundaiENew.mp4 via read-only bind-mount before ApplicationLauncher (zero writes to '/'). Custom USB .mp4 files are header-validated (< 50 MB) and staged on tmpfs.")
+                            text: tr("Overrides /app/bin/hyundaiENew.mp4 via read-only bind-mount before ApplicationLauncher (zero writes to '/'). Custom USB .mp4 files are header-validated (< 50 MB) and staged on tmpfs.").replace("/app/bin/hyundaiENew.mp4", "/app/bin/" + (bootLogoTarget || "hyundaiENew.mp4"))
                             color: cText
                             font.family: "HKMC_FONT_R"
                             font.pixelSize: fs(18)
@@ -7989,7 +12643,7 @@ Rectangle {
                             }
                             MouseArea {
                                 id: blRefMa; anchors.fill: parent
-                                onClicked: { playBeep(); fetchStatus(); showToast(tr("USB drive rescanned."), false); }
+                                onClicked: { playBeep(); refreshByDriver(tr("USB drive rescanned.")); }
                             }
                         }
 
@@ -8180,14 +12834,14 @@ Rectangle {
                     Text {
                         anchors.left: parent.left; anchors.leftMargin: 36
                         anchors.verticalCenter: parent.verticalCenter
-                        text: tr("Language / Lingua")
+                        text: tr("Language")
                         color: cTextSub
                         font.family: "HKMC_FONT_B"
                         font.pixelSize: fs(26)
                     }
                     Rectangle {
                         anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                        anchors.leftMargin: 32; anchors.rightMargin: 32
+                        anchors.leftMargin: 20; anchors.rightMargin: 20
                         height: 1; color: cDividerStrong
                     }
                     MouseArea { id: langHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("lang") }
@@ -8233,6 +12887,7 @@ Rectangle {
 
                         Column {
                             anchors.left: langRadio.right; anchors.leftMargin: 24
+                            anchors.right: parent.right; anchors.rightMargin: 8
                             anchors.verticalCenter: parent.verticalCenter
                             spacing: 0
                             Text {
@@ -8248,6 +12903,9 @@ Rectangle {
                                 font.family: "HKMC_FONT_R"
                                 font.pixelSize: fs(18)
                                 height: langGrid.compact ? 20 : 28; verticalAlignment: Text.AlignVCenter
+                                // "Auto-detected: ..." is longer than a third of the row in most languages
+                                width: parent.width; elide: Text.ElideRight
+                                fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14
                             }
                         }
 
@@ -8342,7 +13000,7 @@ Rectangle {
 
                     Rectangle {
                         anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                        anchors.leftMargin: 32; anchors.rightMargin: 32
+                        anchors.leftMargin: 20; anchors.rightMargin: 20
                         height: 1; color: cDividerStrong
                     }
                 }
@@ -8368,20 +13026,23 @@ Rectangle {
                             height: 32; verticalAlignment: Text.AlignVCenter
                         }
                         Text {
-                            text: brandAppName + " " + (sysAppVersion ? sysAppVersion : "v2.8") + "  ·  " + (sysFwVersion ? sysFwVersion : "Gen5W_L") + "  ·  Host: " + sysHostname
-                            color: cTextSub
+                            text: "IONIQ Tools " + (sysAppVersion || "?") + "  ·  addioCable " + (cpInstalled ? (sysAddioVersion || "?") : "(" + tr("not installed") + ")")
+                            color: cText
                             font.family: "HKMC_FONT_R"
-                            font.pixelSize: fs(23)
+                            font.pixelSize: fs(25)
                             height: 32; verticalAlignment: Text.AlignVCenter
                             width: parent.width; elide: Text.ElideRight
-                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 17
+                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 19
                         }
                         Text {
-                            text: tr("Active theme: %1", isKia ? tr("Kia Dark (neon)") : (isDay ? tr("Day (automatic)") : tr("Night (automatic)"))) + "  ·  Backend: " + (backendOnline ? "127.0.0.1:8787 OK" : "Offline")
+                            // The column is full to its end (720 px high screen): no further line fits here
+                            text: (sysFwVersion || "Gen5W_L") + "  ·  " + tr("Active theme: %1", isGenesis ? "Genesis (Copper)" : isKiaBlue ? tr("Kia Blue (Eco)") : isKia ? tr("Kia Dark (neon)") : (isDay ? tr("Day (automatic)") : tr("Night (automatic)"))) + "  ·  Backend: " + (backendOnline ? "OK" : "Offline")
                             color: cTextSub
                             font.family: "HKMC_FONT_R"
                             font.pixelSize: fs(22)
                             height: 32; verticalAlignment: Text.AlignVCenter
+                            width: parent.width; elide: Text.ElideRight
+                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 17
                         }
                     }
                 }
@@ -8397,28 +13058,41 @@ Rectangle {
             Item {
                 x: 951; y: 0; width: 589; height: parent.height
 
-                Column {
+                Flickable {
+                    id: appPrefsFlick
                     visible: appRoot.helpTopic === ""
-                    anchors.top: parent.top; anchors.topMargin: 22
-                    anchors.left: parent.left; anchors.leftMargin: 36
-                    anchors.right: parent.right; anchors.rightMargin: 36
-                    spacing: 16
+                    anchors.top: parent.top
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: tab6FootBtn.top
+                    anchors.bottomMargin: 10
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    contentWidth: width
+                    contentHeight: appPrefsCol.height + 28
+                    interactive: contentHeight > height
+
+                    Column {
+                        id: appPrefsCol
+                        x: 32; y: 16
+                        width: appPrefsFlick.width - 64
+                        spacing: 11
 
                     Text {
                         text: tr("App Preferences")
                         color: cTextStrong
-                        font.family: "HKMC_FONT_B"
-                        font.pixelSize: 30
-                        height: 40; verticalAlignment: Text.AlignVCenter
+                        font.family: "HKMC_FONT_R"
+                        font.pixelSize: 27
+                        height: 34; verticalAlignment: Text.AlignVCenter
                     }
 
                     Text {
                         width: parent.width
                         text: tr("Select the display language for %1.\n\nYour preference is saved in /rw_data/ioniqapp/settings.conf, applies immediately to all screens and the touch keyboard, and persists across reboots.", brandAppName)
-                        color: cText
+                        color: cTextSub
                         font.family: "HKMC_FONT_R"
-                        font.pixelSize: fs(23)
-                        lineHeightMode: Text.FixedHeight; lineHeight: 37
+                        font.pixelSize: fs(19)
+                        lineHeightMode: Text.FixedHeight; lineHeight: 27
                         wrapMode: Text.WordWrap
                     }
 
@@ -8431,37 +13105,44 @@ Rectangle {
                     Text {
                         text: tr("Vehicle Brand & Theme")
                         color: cTextStrong
-                        font.family: "HKMC_FONT_B"
-                        font.pixelSize: fs(26)
+                        font.family: "HKMC_FONT_R"
+                        font.pixelSize: fs(24)
                     }
 
                     Text {
                         width: parent.width
                         text: brandMode === "auto"
-                              ? tr("Auto-detected: %1", (detectedBrand.length ? detectedBrand : initialBrand) === "kia" ? "Kia (Neon Dark)" : "Hyundai (Day / Night)")
-                              : (brandMode === "kia"
-                                 ? tr("Manual override: Kia (Neon Dark)")
-                                 : tr("Manual override: Hyundai (Day / Night)"))
+                              ? tr("Auto-detected: %1", (detectedBrand.length ? detectedBrand : initialBrand) === "kia_blue" ? "Kia Blue (Eco)" : (detectedBrand.length ? detectedBrand : initialBrand) === "kia" ? "Kia Neon (Dark)" : (detectedBrand.length ? detectedBrand : initialBrand) === "genesis" ? "Genesis (Copper)" : "Hyundai (Day / Night)")
+                              : (brandMode === "kia_blue"
+                                 ? tr("Manual override: Kia Blue (Eco)")
+                                 : (brandMode === "kia"
+                                    ? tr("Manual override: Kia (Neon Dark)")
+                                    : (brandMode === "genesis"
+                                       ? tr("Manual override: Genesis (Copper)")
+                                       : tr("Manual override: Hyundai (Day / Night)"))))
                         color: cAccent
                         font.family: "HKMC_FONT_R"
-                        font.pixelSize: fs(20)
+                        font.pixelSize: fs(19)
                         wrapMode: Text.WordWrap
                     }
 
-                    Row {
+                    Flow {
                         width: parent.width
                         spacing: 10
 
                         Repeater {
                             model: [
-                                { val: "auto",    label: tr("Auto|brand") },
-                                { val: "hyundai", label: "Hyundai" },
-                                { val: "kia",     label: "Kia" }
+                                { val: "auto",     label: tr("Auto|brand") },
+                                { val: "hyundai",  label: "Hyundai" },
+                                { val: "kia_blue", label: tr("Kia Blue") },
+                                { val: "kia",      label: tr("Kia Neon") },
+                                { val: "genesis",  label: "Genesis" }
                             ]
                             delegate: Rectangle {
-                                width: (parent.width - 20) / 3
-                                height: 56
-                                radius: 12
+                                property int cellW: Math.floor((parent.width - 10) / 2)
+                                width: index === 4 ? (cellW * 2 + 10) : cellW
+                                height: 48
+                                radius: 10
                                 property bool sel: appRoot.brandMode === modelData.val
                                 color: sel ? cAccent : (brandMa.pressed ? cBtnPressed : cBtnBg)
                                 border.color: sel ? cAccent : cBtnBorder
@@ -8469,10 +13150,14 @@ Rectangle {
 
                                 Text {
                                     anchors.centerIn: parent
+                                    width: parent.width - 12
+                                    horizontalAlignment: Text.AlignHCenter
                                     text: modelData.label
                                     color: parent.sel ? "#FFFFFF" : cText
                                     font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
-                                    font.pixelSize: fs(23)
+                                    font.pixelSize: fs(21)
+                                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: 16
+                                    elide: Text.ElideRight
                                 }
 
                                 MouseArea {
@@ -8489,9 +13174,46 @@ Rectangle {
                         text: tr("Tip: Tap any setting name on the left for a detailed option guide.")
                         color: cTextSub
                         font.family: "HKMC_FONT_R"
-                        font.pixelSize: fs(19)
+                        font.pixelSize: fs(17)
                         wrapMode: Text.WordWrap
                     }
+                    }
+                }
+
+                // Pinned manual Reboot button in Settings footer (moved out of top title bar for safety)
+                Rectangle {
+                    id: tab6FootBtn
+                    visible: appRoot.helpTopic === ""
+                    anchors.left: parent.left; anchors.leftMargin: 32
+                    anchors.right: parent.right; anchors.rightMargin: 32
+                    anchors.bottom: parent.bottom; anchors.bottomMargin: 16
+                    height: 54; radius: 12
+                    color: rbSetMa.pressed ? cBtnPressed : (rebootNeeded ? cWarnBg : cBtnBg)
+                    border.color: rebootNeeded ? cWarn : (rbSetMa.pressed ? cAccent : cBtnBorder)
+                    border.width: rebootNeeded ? 2 : 1
+                    Text {
+                        anchors.centerIn: parent
+                        text: rebootNeeded ? tr("Reboot (required)") : tr("Reboot")
+                        color: rebootNeeded ? cWarn : (rbSetMa.pressed ? cAccent : cText)
+                        font.family: "HKMC_FONT_R"
+                        font.bold: false
+                        font.pixelSize: fs(23)
+                    }
+                    MouseArea {
+                        id: rbSetMa; anchors.fill: parent
+                        onClicked: { playBeep(); rebootModalVisible = true; }
+                    }
+                }
+
+                // Subtle scroll indicator when App Preferences overflows vertically
+                Rectangle {
+                    visible: appRoot.helpTopic === "" && appPrefsFlick.contentHeight > appPrefsFlick.height
+                    anchors.right: parent.right; anchors.rightMargin: 8
+                    width: 6; radius: 3
+                    color: cDividerStrong
+                    opacity: appPrefsFlick.moving ? 0.9 : 0.45
+                    height: Math.max(40, (appPrefsFlick.height / Math.max(1, appPrefsFlick.contentHeight)) * (appPrefsFlick.height - 24))
+                    y: 12 + Math.max(0, Math.min(1, appPrefsFlick.contentY / Math.max(1, appPrefsFlick.contentHeight - appPrefsFlick.height))) * (appPrefsFlick.height - 24 - height)
                 }
 
                 Loader {
@@ -8522,6 +13244,7 @@ Rectangle {
             id: touchKb
             isDay: appRoot.isDay
             isKia: appRoot.isKia
+            brand: appRoot.activeBrand
             lang: appRoot.appLang
             smallScreen: appRoot.smallScreen
             x: 36; y: 104
@@ -8557,6 +13280,20 @@ Rectangle {
                 } else if (kbFlow === "can_marker") {
                     kbVisible = false;
                     sendCanMarker(value);
+                } else if (kbFlow === "ev_pack") {
+                    var raw = ("" + value).replace(",", ".").replace(/\s+/g, "");
+                    if (!/^[1-9][0-9]{1,2}(\.[0-9])?$/.test(raw)) {
+                        showToast(tr("Enter a battery size between 20 and 200 kWh."), true);
+                        return;
+                    }
+                    var num = parseFloat(raw);
+                    if (isNaN(num) || num < 20.0 || num > 200.0) {
+                        showToast(tr("Enter a battery size between 20 and 200 kWh."), true);
+                        return;
+                    }
+                    var norm = raw.indexOf(".") >= 0 ? raw : (raw + ".0");
+                    kbVisible = false;
+                    runAction(tr("Saving EV routing profile..."), "/api/carplay/ev", "extra=pack:" + norm);
                 }
             }
         }
@@ -8700,14 +13437,27 @@ Rectangle {
                 spacing: 18
 
                 Text {
-                    text: tr("Reboot head unit?")
+                    width: parent.width
+                    text: rebootNeeded ? tr("Restart needed") : tr("Reboot head unit?")
                     color: cTextStrong
                     font.family: "HKMC_FONT_B"; font.pixelSize: 34
                     height: 46; verticalAlignment: Text.AlignVCenter
+                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: 22
+                    elide: Text.ElideRight
+                }
+                Text {
+                    visible: text !== ""
+                    width: parent.width
+                    text: rebootUndo.map(function(u) { return u.name; }).join(", ")
+                    color: cAccent
+                    font.family: "HKMC_FONT_B"; font.pixelSize: fs(25)
+                    wrapMode: Text.WordWrap
                 }
                 Text {
                     width: parent.width
-                    text: tr("The head unit will perform a clean reboot. Normally not required to switch between Wireless CarPlay, Wi-Fi and SSH.")
+                    text: rebootNeeded
+                          ? tr("The change is saved and starts working after a restart. The screen goes dark meanwhile, so restart only while parked.")
+                          : tr("The head unit will perform a clean reboot. Normally not required to switch between Wireless CarPlay, Wi-Fi and SSH.")
                     color: cText
                     font.family: "HKMC_FONT_R"; font.pixelSize: fs(25)
                     lineHeightMode: Text.FixedHeight; lineHeight: 38
@@ -8715,14 +13465,34 @@ Rectangle {
                 }
 
                 Row {
+                    id: rbRow
                     width: parent.width
                     spacing: 18
+                    property bool canUndo: rebootUndo.length > 0 && rebootUndo[rebootUndo.length - 1].body !== ""
+                    property real cell: canUndo ? (width - 36) / 3 : (width - 18) / 2
 
                     Rectangle {
-                        width: (parent.width - 18) / 2; height: 74; radius: 14
+                        visible: rbRow.canUndo
+                        width: rbRow.cell; height: 74; radius: 14
+                        color: rbUndoMa.pressed ? cBtnPressed : cBtnBg
+                        border.color: cBtnBorder; border.width: 1
+                        Text {
+                            anchors.centerIn: parent; text: tr("Undo change"); color: cText
+                            font.family: "HKMC_FONT_R"; font.pixelSize: 28
+                            width: parent.width - 16; horizontalAlignment: Text.AlignHCenter
+                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 20
+                        }
+                        MouseArea {
+                            id: rbUndoMa; anchors.fill: parent
+                            onClicked: { playBeep(); appRoot.undoRebootChange(); }
+                        }
+                    }
+
+                    Rectangle {
+                        width: rbRow.cell; height: 74; radius: 14
                         color: rbNoMa.pressed ? cBtnPressed : cBtnBg
                         border.color: cBtnBorder; border.width: 1
-                        Text { anchors.centerIn: parent; text: tr("Cancel"); color: cText; font.family: "HKMC_FONT_R"; font.pixelSize: 28 }
+                        Text { anchors.centerIn: parent; text: rebootNeeded ? tr("Later") : tr("Cancel"); color: cText; font.family: "HKMC_FONT_R"; font.pixelSize: 28 }
                         MouseArea {
                             id: rbNoMa; anchors.fill: parent
                             onClicked: { playBeep(); rebootModalVisible = false; }
@@ -8730,9 +13500,14 @@ Rectangle {
                     }
 
                     Rectangle {
-                        width: (parent.width - 18) / 2; height: 74; radius: 14
+                        width: rbRow.cell; height: 74; radius: 14
                         color: rbYesMa.pressed ? "#A62E2E" : cDanger
-                        Text { anchors.centerIn: parent; text: tr("Reboot now"); color: "#FFFFFF"; font.family: "HKMC_FONT_B"; font.pixelSize: 28 }
+                        Text {
+                            anchors.centerIn: parent; text: tr("Reboot now"); color: "#FFFFFF"
+                            font.family: "HKMC_FONT_B"; font.pixelSize: 28
+                            width: parent.width - 16; horizontalAlignment: Text.AlignHCenter
+                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 20
+                        }
                         MouseArea {
                             id: rbYesMa; anchors.fill: parent
                             onClicked: {
@@ -8748,10 +13523,10 @@ Rectangle {
     }
 
     // =========================================================================
-    // DELETE ALL DRIVES CONFIRMATION POPUP
+    // DELETE ALL DRIVES / ALL LOGS CONFIRMATION POPUP
     // =========================================================================
     Rectangle {
-        visible: drivesModalVisible
+        visible: drivesModalVisible || logsModalVisible
         anchors.fill: parent
         color: th.scrimModal
         z: 250
@@ -8773,14 +13548,18 @@ Rectangle {
                 spacing: 18
 
                 Text {
-                    text: tr("Delete all drives?")
+                    width: parent.width
+                    text: logsModalVisible ? tr("Delete all logs?") : tr("Delete all drives?")
                     color: cTextStrong
                     font.family: "HKMC_FONT_B"; font.pixelSize: 34
                     height: 46; verticalAlignment: Text.AlignVCenter
+                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: 22
+                    elide: Text.ElideRight
                 }
                 Text {
                     width: parent.width
-                    text: tr("All stored drives will be removed from the head unit. To keep them, export them to USB first.")
+                    text: logsModalVisible ? tr("The logs and CAN recordings of IONIQ Tools and addioCable will be removed from the head unit. Drives, settings and the car's own logs stay. To keep the logs, export them to USB first.")
+                                          : tr("All stored drives will be removed from the head unit. To keep them, export them to USB first.")
                     color: cText
                     font.family: "HKMC_FONT_R"; font.pixelSize: fs(25)
                     lineHeightMode: Text.FixedHeight; lineHeight: 38
@@ -8798,7 +13577,7 @@ Rectangle {
                         Text { anchors.centerIn: parent; text: tr("Cancel"); color: cText; font.family: "HKMC_FONT_R"; font.pixelSize: 28 }
                         MouseArea {
                             id: drNoMa; anchors.fill: parent
-                            onClicked: { playBeep(); drivesModalVisible = false; }
+                            onClicked: { playBeep(); drivesModalVisible = false; logsModalVisible = false; }
                         }
                     }
 
@@ -8810,10 +13589,83 @@ Rectangle {
                             id: drYesMa; anchors.fill: parent
                             onClicked: {
                                 playBeep();
-                                drivesModalVisible = false;
-                                runAction(tr("Deleting drives..."), "/api/drives/clear", "", fetchDrives);
+                                var logs = logsModalVisible;
+                                drivesModalVisible = false; logsModalVisible = false;
+                                if (logs) runAction(tr("Deleting logs..."), "/api/logs/clear", "", function() { fetchLogsList(true); });
+                                else runAction(tr("Deleting drives..."), "/api/drives/clear", "", fetchDrives);
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // "ARE YOU SURE?" POPUP (confirmFor)
+    // =========================================================================
+    Rectangle {
+        visible: confirmAsk !== null
+        anchors.fill: parent
+        color: th.scrimModal
+        z: 260
+
+        MouseArea { anchors.fill: parent; onClicked: {} }
+
+        Rectangle {
+            width: 820; height: askCol.height + 68; radius: 18
+            anchors.centerIn: parent
+            anchors.verticalCenterOffset: 35
+            color: cBg
+            border.color: cDividerStrong
+            border.width: 2
+
+            Column {
+                id: askCol
+                anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
+                anchors.margins: 34
+                spacing: 18
+
+                Text {
+                    width: parent.width
+                    text: confirmAsk ? confirmAsk.title : ""
+                    color: cTextStrong
+                    font.family: "HKMC_FONT_B"; font.pixelSize: 34
+                    height: 46; verticalAlignment: Text.AlignVCenter
+                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: 22
+                    elide: Text.ElideRight
+                }
+                Text {
+                    width: parent.width
+                    text: confirmAsk ? confirmAsk.text : ""
+                    color: cText
+                    font.family: "HKMC_FONT_R"; font.pixelSize: fs(25)
+                    lineHeightMode: Text.FixedHeight; lineHeight: 38
+                    wrapMode: Text.WordWrap
+                }
+
+                Row {
+                    width: parent.width
+                    spacing: 18
+
+                    Rectangle {
+                        width: (parent.width - 18) / 2; height: 74; radius: 14
+                        color: askNoMa.pressed ? cBtnPressed : cBtnBg
+                        border.color: cBtnBorder; border.width: 1
+                        Text { anchors.centerIn: parent; text: tr("Cancel"); color: cText; font.family: "HKMC_FONT_R"; font.pixelSize: 28 }
+                        MouseArea { id: askNoMa; anchors.fill: parent; onClicked: { playBeep(); answerConfirm(false); } }
+                    }
+
+                    Rectangle {
+                        width: (parent.width - 18) / 2; height: 74; radius: 14
+                        color: askYesMa.pressed ? "#A62E2E" : cDanger
+                        Text {
+                            anchors.centerIn: parent; text: confirmAsk ? confirmAsk.yes : ""; color: "#FFFFFF"
+                            font.family: "HKMC_FONT_B"; font.pixelSize: 28
+                            width: parent.width - 24; horizontalAlignment: Text.AlignHCenter
+                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 20
+                        }
+                        MouseArea { id: askYesMa; anchors.fill: parent; onClicked: { playBeep(); answerConfirm(true); } }
                     }
                 }
             }
@@ -8831,8 +13683,24 @@ Rectangle {
 
         MouseArea { anchors.fill: parent; onClicked: {} }
 
+        Text {
+            id: busyTitleMeasure
+            visible: false
+            text: busyLabel || tr("Please wait...")
+            font.family: "HKMC_FONT_B"; font.pixelSize: 30
+        }
+        Text {
+            id: busySubMeasure
+            visible: false
+            text: tr("Running on head unit...")
+            font.family: "HKMC_FONT_R"; font.pixelSize: fs(23)
+        }
+
         Rectangle {
-            width: 640; height: 154; radius: 18
+            id: busyCard
+            width: Math.min(1360, Math.max(640, Math.ceil(Math.max(busyTitleMeasure.implicitWidth, busySubMeasure.implicitWidth)) + 96))
+            height: Math.max(154, busyCol.height + 56)
+            radius: 18
             anchors.centerIn: parent
             anchors.verticalCenterOffset: 35
             color: cBg
@@ -8840,16 +13708,22 @@ Rectangle {
             border.width: 2
 
             Column {
+                id: busyCol
+                width: parent.width - 96
                 anchors.centerIn: parent
                 spacing: 10
                 Text {
-                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
                     text: busyLabel || tr("Please wait...")
                     color: cTextStrong
                     font.family: "HKMC_FONT_B"; font.pixelSize: 30
                 }
                 Text {
-                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
                     text: tr("Running on head unit...")
                     color: cAccent
                     font.family: "HKMC_FONT_R"; font.pixelSize: fs(23)

@@ -1,7 +1,8 @@
 #!/bin/sh
 # ioniq-canlog.sh - One-tap CAN/MCU logger from rotating DLT offline trace (/log_data/dltlog).
 # Captures TX (micommanager writes), RX (QCANControllerListener), SIG (onCAN_data_received),
-# raw MCU< / MCU>, and MARK timestamps into /rw_data/ioniqapp/logs/can/can-<ts>.txt (40 MB cap).
+# raw MCU< / MCU>, and MARK timestamps into /rw_data/ioniqapp/logs/can/can-<ts>.txt (40 MB cap),
+# and the changes on can1 into can-<ts>-can1.txt (20 MB cap).
 # Usage: ioniq-canlog.sh {on|off|flush|state|mark <text>|file|lines|size|keeper}
 set -u
 
@@ -25,6 +26,8 @@ SUMF="$RUNDIR/canlog.sum"
 LINESF="$RUNDIR/canlog.lines"
 LOCKDIR="$RUNDIR/canlog.lock"
 CAP_BYTES=41943040
+CAN1_CAP_BYTES=20971520
+HEAT=${IONIQAPP_CANREC:-${0%/*}/ioniq-autoheat}
 
 acquire_pass_lock() {
     _tries=0
@@ -148,17 +151,36 @@ build_summary() {
     rm -f "$SUMF.raw" 2>/dev/null || true
 }
 
+# The trace has can0 only. can1 goes to a file of its own beside the capture: changed frames only.
+start_can1() {
+    CAN1_PID=""
+    [ -x "$HEAT" ] || return 0
+    _c1="${CAP%.txt}-can1.txt"
+    echo "# can1, changed frames only, at most 2 a second per ID" > "$_c1"
+    chsmack -a '_' "$_c1" 2>/dev/null || true
+    "$HEAT" canrec "$CAN1_CAP_BYTES" >> "$_c1" 2>/dev/null &
+    CAN1_PID=$!
+}
+
+stop_can1() {
+    [ -n "${CAN1_PID:-}" ] && kill "$CAN1_PID" 2>/dev/null
+    CAN1_PID=""
+    return 0
+}
+
 run_keeper() {
     CAP=$(cat "$CUR" 2>/dev/null || echo "")
     [ -n "$CAP" ] || exit 1
     [ -f "$IDX" ] || : > "$IDX"
-    trap 'release_pass_lock; exit 0' TERM INT
+    trap 'stop_can1; release_pass_lock; exit 0' TERM INT
+    start_can1
     while :; do
         if [ "$(file_size "$CAP")" -gt "$CAP_BYTES" ]; then
             printf '%s  MARK 40 MB cap reached - stopped\n' "$(date '+%H:%M:%S' 2>/dev/null || echo 00:00:00)" >> "$CAP"
             build_summary
             write_view "stopped (40 MB cap)" "$SUMF"
             rm -f "$PIDF" 2>/dev/null || true
+            stop_can1
             exit 0
         fi
         do_pass
