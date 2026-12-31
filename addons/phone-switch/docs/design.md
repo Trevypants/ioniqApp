@@ -1,6 +1,8 @@
 # Phone switch: design
 
-Status: approved by the owner on 2026-12-27. The add-on is built after the parked car checks below.
+Issue: #10
+
+Approved by the owner on 2026-12-27.
 
 "Owner" = the person who asked for this. "My call" = a choice made while writing, open to change.
 

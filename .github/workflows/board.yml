@@ -1,0 +1,48 @@
+# Whether a pull request is tied to the project board: it closes an issue, and each of its commits
+# names one. An edited description is checked again.
+name: Board
+
+on:
+  pull_request:
+    # GitHub links no issue to a pull request that is aimed at another branch.
+    branches: [main]
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+
+concurrency:
+  group: board-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+jobs:
+  board:
+    name: Board
+    if: github.repository == 'Trevypants/ioniqApp'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      NUMBER: ${{ github.event.pull_request.number }}
+      BASE: ${{ github.event.pull_request.base.sha }}
+      HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Every commit of the pull request is read.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: The pull request closes an issue
+        run: python3 addons/tools/board.py pull-request "$NUMBER"
+
+      - name: Each commit names an issue
+        if: ${{ !cancelled() }}
+        run: python3 addons/tools/board.py commits "$BASE" "$HEAD"
+
+      - name: The checks of our own files
+        if: ${{ !cancelled() }}
+        run: pipx run --spec pre-commit==4.7.0 pre-commit run --all-files

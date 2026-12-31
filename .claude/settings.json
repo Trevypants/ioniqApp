@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/addons/tools/board.py\" show || echo 'The project board could not be shown (see addons/tools/board.py). .claude/CLAUDE.md says how it is used.'",
+            "timeout": 45
+          }
+        ]
+      }
+    ]
+  }
+}

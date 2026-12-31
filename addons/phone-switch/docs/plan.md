@@ -1,5 +1,7 @@
 # Phone Switch Implementation Plan
 
+Issue: #10
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Switch the car's screen between an Android Auto phone and a CarPlay phone with two presses of the console ★ or one tap on a Home tile, delivered in one all-in-one USB zip.
@@ -12,7 +14,8 @@
 
 ## Global Constraints
 
-- New files only: everything under `addons/`, plus `.github/workflows/addons.yml`. No upstream file is edited.
+- New files only: everything under `addons/`, plus `.github/workflows/addons.yml` and the board's own files. No upstream file is edited.
+- Every commit names its card: `Refs: #6` for tasks 1 to 4, `#7` for 5 and 6, `#8` for 7, `#9` for 8, `#10` for 9.
 - Target `x86_64-unknown-linux-musl`, static, **not** PIE, `target-cpu=silvermont`. No AVX, AVX2, FMA or BMI code may run.
 - QML is ES5 only. The shipped add-on folder is flat, with LF line endings.
 - `serve` listens on `127.0.0.1:8790` only. Ports 8787, 8788 and 7099 belong to others.
