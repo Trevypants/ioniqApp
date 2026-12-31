@@ -1,0 +1,39 @@
+# Press this once a release has worked in the car: it becomes the current one.
+name: Accept
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Which release worked in the car, such as aio-v1.0.0. Empty = the newest one"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: accept
+  cancel-in-progress: false
+
+jobs:
+  accept:
+    name: Accept
+    if: github.repository == 'Trevypants/ioniqApp'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # the release
+    steps:
+      - name: Make it the current release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          tag=${VERSION:-$(gh release list --limit 100 --json tagName -q '[.[].tagName | select(startswith("aio-v"))][0] // ""')}
+          [[ "$tag" =~ ^aio-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::No such release: '$tag'"; exit 1; }
+          gh release edit "$tag" --prerelease=false --latest --title "$tag"
+          echo "$tag is the current release" >> "$GITHUB_STEP_SUMMARY"

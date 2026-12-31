@@ -2,7 +2,7 @@
 
 Issue: #17
 
-Waiting for the owner's approval.
+Approved by the owner on 2026-12-31. Added at the owner's request: both forks have versions.
 
 "My call" = a choice made while writing, open to change.
 
@@ -47,10 +47,13 @@ Deploying to the car is the updater (#16). It only offers accepted releases. Unt
 - **IONIQ Tools fork (this one):** `main` is ours. It holds the add-ons, `addons/bundle.env` and all pipelines.
 - **addioCable fork:** `main` stays the same as the original. A new branch `car`, the default one, is the newest stable
   release plus our changes. Its own checks run as they are, so its workflow files stay unchanged and do not conflict.
+  One small workflow of ours tags each merge as `car-v<official version>-<our revision>`, such as `car-v1.2.104-1`. The
+  zip is built from such a tag, and the car shows it as addioCable's version.
 
 ## Rules on `main` and `car`
 
 - Changes only by pull request, with green checks. No force push, no deleting.
+- Merged with a merge commit, never squashed: otherwise the next update of an original project would conflict.
 - Our own pull requests merge by themselves once the checks are green. Those with an update do not.
 
 ## Safety
