@@ -57,7 +57,6 @@ addons/
   tools/check.sh                every check, the same locally and in CI
   tools/check-cpu.sh            refuse forbidden instructions in a binary
   tools/package.sh              build one flat add-on folder with SHA256SUMS
-  tools/make-aio.sh             official zip + add-ons -> one zip
   tools/tests/*.sh              tests for these scripts
   phone-switch/
     Cargo.toml Cargo.lock rust-toolchain.toml .cargo/config.toml
@@ -343,21 +342,20 @@ exec "$BIN" press
 - [ ] **Step 7: Add to `check.sh`:** the page tests; `qmllint`; the ES5 check by copying `scripts/check_qml.py` and our QML into a temporary folder laid out as `scripts/` and `ui/`; `shellcheck -S error`; the shell tests with the car's BusyBox through `scripts/test-busybox.sh`; `package.sh`, then the original `tests/qmlpatch-addons.sh` still passes.
 - [ ] **Step 8: Run everything, push, watch the run.** Expected: success. **Commit** `Package the phone switch as an add-on`.
 
-### Task 8: One zip for the USB stick
+### Task 8: Into the zip for the USB stick
 
-**Files:** Create `addons/tools/make-aio.sh`, `addons/tools/tests/make-aio.sh`, `addons/README.md`; modify `.github/workflows/addons.yml`
+`.github/workflows/zip.yml` builds, checks and releases the zip already. It does not add any add-on yet.
+
+**Files:** Modify `.github/workflows/zip.yml`, `addons/tools/release.py`, `addons/tools/zip_check.py` and their tests; create `addons/README.md`
 
 **Interfaces:**
 - Consumes: `package.sh`.
-- Produces: `make-aio.sh <official.zip> <SHA256SUMS.txt> <packaged-addons-dir> <out.zip>`.
 
-- [ ] **Step 1: Write the failing test** with a small made-up official zip. Assert: the result holds every official file byte for byte plus `ioniqapp/addons/<id>/`; exit 1 and no output file for a wrong checksum, a checksum list without the zip's name, an `ioniqapp/payload.sh` without `ioniqapp/addons/`, five add-ons, an add-on with a wrong `SHA256SUMS`, a wrong checksum inside the official zip, or a path in the zip that contains `..` or starts with `/`.
-- [ ] **Step 2: Run.** Expected: fails. **Implement.** Run again. Expected: `ALL PASS`.
-- [ ] **Step 3: Add job `aio`:** `workflow_dispatch` only, input `version` (empty = newest stable addioCable release), needs `check`, `permissions: contents: write` on this job only. Pass the input through `env`, and accept only `^v[0-9]+\.[0-9]+\.[0-9]+(-beta[0-9]+)?$`. Download with `gh release download -R LocalPaperAI/addioCable-HyundaiCarplay`. Publish as release `aio-<official version>-<run number>` with `IONIQ-AIO-with-addons.zip` and its checksum. The notes name the official version, its IONIQ Tools version and each add-on version, and say the package is unofficial.
-- [ ] **Step 4: Write `addons/README.md`:** install, update, set ★ to `Script`, remove, and how to make a new zip. Say that ERIS needs only `payload.sh` on the stick.
-- [ ] **Step 5: Run `make-aio.sh` on the real official zip** and compare its file list with the original. Expected: only `ioniqapp/addons/` is new.
-- [ ] **Step 6: Commit** `Build one USB zip with addioCable, IONIQ Tools and the add-ons`.
-- [ ] **Step 7: Ask the owner before merging to the fork's `main`.** The button to run a workflow only appears once it is there. After the merge, run `gh workflow run addons.yml` and check the release.
+- [ ] **Step 1: Write the failing tests.** `zip_check.py` refuses a zip without an add-on it was told to expect, and an add-on whose own `SHA256SUMS` is wrong. The notes of `release.py` name each add-on and its version.
+- [ ] **Step 2: Run, see them fail, implement, run again.** Expected: all pass, 100 % coverage.
+- [ ] **Step 3: Build the add-on in `zip.yml`** and put the output of `package.sh` in `ioniqtools/build/release/ioniqapp/addons/phone-switch/`, after `make -C ioniqtools release` and before `make-aio.sh`, which copies that folder. Pass its name to `zip_check.py`.
+- [ ] **Step 4: Write `addons/README.md`:** install, update, set ★ to `Script`, remove. Say that ERIS needs only `payload.sh` on the stick.
+- [ ] **Step 5: Open the pull request** and compare the file list of its zip with the last release. Expected: only `ioniqapp/addons/` is new.
 
 ### Task 9: In the car
 

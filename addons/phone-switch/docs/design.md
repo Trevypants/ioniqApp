@@ -167,7 +167,7 @@ of its address when there are two of a kind.
 The add-ons live in the owner's public fork of `LocalPaperAI/ioniqApp`, in new files only: `addons/<id>/` and one workflow
 of our own. The original stays the source for updates. (Fork: owner's wish. New files only: my call.)
 
-The zip is built from the owner's two forks, of this project and of addioCable. How is described in
+The zip is built from the owner's fork of addioCable, IONIQ Tools and these add-ons. How is described in
 `addons/maps-range/docs/design.md`, "The one zip". For the add-ons it also:
 
 - builds and tests every add-on and places each in `ioniqapp/addons/<id>/`;

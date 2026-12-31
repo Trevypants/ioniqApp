@@ -102,14 +102,15 @@ An error in the battery size cancels out wherever the car's value is used, becau
 
 ## The one zip
 
-This repository builds the zip (#9) from our own two forks. It no longer downloads the official zip.
+This repository builds the zip (#9) from source: addioCable from the owner's fork, and IONIQ Tools from its official release,
+because nothing in it is changed. The official zip is not used.
 
-- `addons/bundle.env` names the addioCable fork, one fixed commit of it, and one fixed commit of IONIQ Tools. A new
+- `addons/bundle.env` names both repositories, and of each one version and its exact commit. A new
   version is a change to that file, so it is reviewed and can be undone.
 - A workflow here builds addioCable from that commit with its own scripts, places our add-ons with IONIQ Tools, and calls
   addioCable's `make-aio.sh`, which makes the zip and its checksums.
-- The build stops if the commit is not in our fork, if the tests of either project fail, or if the finished zip does not
-  contain exactly the `iap2bt` that was just built.
+- The build stops if a version is not the commit it should be, if a test of the changed program fails, or if the finished
+  zip does not contain exactly the `iap2bt` that was just built. Our fork of addioCable runs all its tests before a merge.
 - The notes of a release name both versions and say that the package is unofficial.
 - The first zip uses the stable pair, addioCable v1.2.104 and IONIQ Tools v2.8.66. (My call.)
 - An official package installed later replaces our version. Neither project updates itself in the car.
