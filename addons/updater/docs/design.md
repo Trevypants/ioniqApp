@@ -9,17 +9,19 @@ Waiting for the owner's approval.
 ## Intent
 
 The owner wants new versions in the car without carrying a USB stick back and forth. A merge already makes a finished zip.
-This add-on brings it into the car: parked, with one tap.
+This add-on finds and fetches it by itself, and installs it in the parked car after one tap.
 
-**Not wanted:** updates while driving, updates without a tap, or a car that needs a computer to be repaired.
+**Not wanted:** installing while driving or without a tap, wireless CarPlay or Android Auto that starts later,
+or a car that needs a computer to be repaired.
 
 ## What the driver sees
 
-A Home tile, "Updates".
+A message when the car starts, if a new version is ready: "Version 1.3.0 is ready. Open Updates to install it." Once per
+version. And a Home tile, "Updates".
 
 | Situation | The page says |
 | --- | --- |
-| Opened | The version in the car, and "Look for updates" |
+| Opened | The version in the car, when it last looked, "Look now", and a switch for looking by itself (on) |
 | Looking | Joins a saved Wi-Fi network if needed. Wireless CarPlay and Android Auto pause meanwhile, and the page says so |
 | Something new | Version, what is new, whether it was accepted or is not yet tried, and "Install" |
 | Installing | "Takes 2 to 4 minutes, then the screen restarts. Do not switch the car off" |
@@ -31,6 +33,20 @@ A Home tile, "Updates".
 1. **An add-on that fetches the zip itself.** One tap, new files only, works with the installers as they are. **Chosen.**
 2. A page inside IONIQ Control. Looks more like one app, but changes the original's biggest file, so updates would conflict.
 3. The phone sends the zip to the car. Needs no Wi-Fi network, but takes many steps on the phone each time.
+
+## When it looks by itself
+
+The car has one Wi-Fi radio. It is either the hotspot for wireless CarPlay and Android Auto, or connected to a network, not
+both. Looking during the start would keep the phone waiting, on every day that it looks. So:
+
+- It looks after a drive: the car is switched off, no phone is connected, and the screen's computer is still on.
+- At most once a day, and only if a saved network is in range. It fetches and checks the new version right away.
+- The message comes at the next start, from what is already in the car. That needs no network.
+- If the car is switched on or a phone connects meanwhile, it stops at once and the hotspot comes back. What was fetched
+  so far is thrown away.
+
+If the computer goes off too soon after a drive, the fallback is looking at the start, once a day. That does delay the
+phone, so it is only built if needed and with the owner's yes.
 
 ## How it works
 
@@ -50,7 +66,7 @@ The installer stops all add-ons, this one too. So the installation runs as a pro
 - **Signed.** GitHub signs each release with a key that only the release job on `main` can use. The car has the public half
   and refuses everything else. No copy of the key is kept elsewhere: if it is lost, a stick brings a new one. (My call.)
 - **Parked only.** "Install" needs a clear sign that the car is in P and stands still. No sign counts as driving.
-- **Never by itself.** Without a tap nothing is looked for, fetched or installed.
+- **Never installs by itself.** It looks and fetches alone, but without a tap nothing in the car changes.
 - **Interrupted:** nothing in the car changes before the package is complete and checked. If the installation itself is
   cut off, the page offers to run it again. It does not do so alone, so a bad package cannot repeat itself.
 - **A USB stick always works,** also when this add-on does not.
@@ -76,7 +92,9 @@ The installer stops all add-ons, this one too. So the installation runs as a pro
 
 - Which signal says "P and standing still" on this car. The logs of #2 can show it. Until then "Install" stays off.
 - Whether both installers work from the car's own storage. The code says so, nobody has tried it.
+- How long the screen's computer stays on after a drive, and which signal says that the car was switched off.
 - Whether looking for updates and returning to wireless CarPlay goes smoothly.
+- Whether the home network reaches the parked car.
 
 ## Order
 
