@@ -1,0 +1,15 @@
+# Licences that fit in a GPL program, and no library with a known security problem.
+[graph]
+targets = ["x86_64-unknown-linux-musl"]
+
+[licenses]
+allow = ["GPL-3.0-or-later", "MIT", "Apache-2.0", "ISC", "BSD-3-Clause", "Unicode-3.0", "Zlib", "CDLA-Permissive-2.0"]
+unused-allowed-license = "allow"
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
