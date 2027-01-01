@@ -1,20 +1,27 @@
 //! Helpers for tests.
 
 use std::collections::HashMap;
+use std::fs;
 use std::io::{Cursor, Read, Write};
 use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use ring::rand::SystemRandom;
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use serde_json::{Value, json};
+use tempfile::TempDir;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
+use crate::app::App;
 use crate::car::{Car, Installed, Radio};
+use crate::install::Installer;
+use crate::store::{Place, Store};
 use crate::version::Version;
 use crate::web::{Stop, Trouble, Web};
 
@@ -489,4 +496,100 @@ impl Car for FakeCar {
     fn installed(&self) -> Installed {
         self.installed.lock().expect("the versions").clone()
     }
+}
+
+/// The time in tests of the whole program.
+pub const NOW: u64 = 1_800_000_000;
+
+/// Everything that the program needs, before it starts.
+pub struct Setup {
+    pub folder: TempDir,
+    pub signer: Signer,
+    pub car: FakeCar,
+    pub github: FakeGithub,
+}
+
+impl Setup {
+    pub fn new(published: &[&str]) -> Self {
+        let signer = Signer::new();
+        let mut github = FakeGithub::default();
+        for name in published {
+            github.publish(&release(name, &signer));
+        }
+        let folder = tempfile::tempdir().expect("a folder");
+        for name in ["proc", "run"] {
+            fs::create_dir(folder.path().join(name)).expect("made");
+        }
+        let program = folder.path().join("updater");
+        fs::write(&program, "#!/bin/sh\nexit 0\n").expect("written");
+        fs::set_permissions(program, fs::Permissions::from_mode(0o755)).expect("a program");
+        Self {
+            folder,
+            signer,
+            car: FakeCar::with("aio-v1.2.0"),
+            github,
+        }
+    }
+
+    pub fn store(&self) -> Store {
+        Store::open(self.folder.path().join("updates"), self.signer.public()).expect("a store")
+    }
+
+    pub fn keep(&self, place: Place, release: &Release) {
+        let store = self.store();
+        let incoming = store.incoming().expect("a folder");
+        fs::write(incoming.zip(), &release.zip).expect("written");
+        fs::write(incoming.json(), &release.json).expect("written");
+        fs::write(incoming.signature(), &release.signature).expect("written");
+        store.keep(place).expect("kept");
+    }
+
+    pub fn app(self) -> Running {
+        let at = |name: &str| self.folder.path().join(name);
+        let installer = Installer {
+            processes: at("proc"),
+            run: at("run"),
+            program: at("updater"),
+            start: at("run.sh"),
+            patience: Duration::ZERO,
+        };
+        let store = self.store();
+        let car = Arc::new(self.car);
+        let app = App::new(
+            Arc::<FakeCar>::clone(&car),
+            Box::new(self.github),
+            store,
+            installer,
+            || NOW,
+        );
+        Running {
+            app: Arc::new(app),
+            car,
+            folder: self.folder,
+        }
+    }
+}
+
+/// The program, and the car that it runs in.
+pub struct Running {
+    pub app: Arc<App>,
+    pub car: Arc<FakeCar>,
+    pub folder: TempDir,
+}
+
+impl std::ops::Deref for Running {
+    type Target = App;
+
+    fn deref(&self) -> &App {
+        &self.app
+    }
+}
+
+/// Waits until it is so, for ten seconds at most. The same lines run however long it takes.
+pub fn wait_until(is_so: &dyn Fn() -> bool) {
+    let mut looks = std::iter::repeat_with(|| {
+        thread::sleep(Duration::from_millis(5));
+        is_so()
+    });
+    assert!(looks.by_ref().take(2000).any(|so| so), "waited in vain");
 }

@@ -22,7 +22,7 @@ fn explains_itself_when_asked_for_something_unknown() {
         let output = updater(args);
         assert_eq!(
             output.stdout,
-            b"usage: updater serve | install | --version\n"
+            b"usage: updater serve | install <folder> | --version\n"
         );
         assert_eq!(output.status.code(), Some(2), "{args:?}");
     }

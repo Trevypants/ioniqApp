@@ -1,11 +1,11 @@
 # Everything that check.sh needs, so that the checks are the same on any computer and on GitHub.
 FROM rust:1.100.1-slim-trixie@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e
-ENV LANG=C.UTF-8 QT_QPA_PLATFORM=offscreen PATH=/usr/lib/qt5/bin:/usr/local/cargo/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+ENV LANG=C.UTF-8 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software PATH=/usr/lib/qt5/bin:/usr/local/cargo/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 # The cryptography library has some C in it. It is built for the car with the headers of musl.
 ENV CC_x86_64_unknown_linux_musl=clang \
     CFLAGS_x86_64_unknown_linux_musl="-nostdlibinc -isystem /usr/include/x86_64-linux-musl"
 RUN dpkg --add-architecture amd64 && apt-get update && apt-get install -y --no-install-recommends \
-        binutils-multiarch busybox-static ca-certificates clang curl git kcov musl-dev:amd64 openssl procps python3 qemu-user shellcheck unzip zip \
+        binutils-multiarch busybox-static ca-certificates clang curl git kcov musl-dev:amd64 openssl procps python3 qemu-user shellcheck unzip xxd zip \
         qtdeclarative5-dev-tools qml-module-qtquick2 qml-module-qttest qml-module-qtquick-window2 \
     && rm -rf /var/lib/apt/lists/*
 RUN set -eu; arch=$(uname -m); \

@@ -50,7 +50,7 @@ def test_instructions_the_car_lacks(instruction: str) -> None:
     assert check_cpu.problems(lines) == [f"wrong: {instruction}"]
 
 
-@pytest.mark.parametrize("function", ["ring_core_0_17_14__aesni_gcm_encrypt", "memchr::arch::x86_64::avx2::memchr::One::find_raw"])
+@pytest.mark.parametrize("function", ["ring_core_0_17_14__aesni_gcm_encrypt", "memchr::arch::x86_64::avx2::memchr::One::find_raw", "crc32fast::specialized::pclmulqdq::calculate_avx2", "memchr::arch::x86_64::memchr::memrchr_raw::find_avx2", "__ecp_nistz256_mul_montx"])
 def test_libraries_that_ask_the_processor_first(function: str) -> None:
     assert check_cpu.problems(listing(function, "vpbroadcastb %xmm0,%ymm0")) == []
 

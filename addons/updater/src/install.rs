@@ -193,7 +193,7 @@ pub fn how_it_ended(car: &dyn Car, store: &Store) -> Option<Ended> {
 mod tests {
     use super::*;
     use crate::car::Installed;
-    use crate::testing::{Entry, FakeCar, Signer, release_with};
+    use crate::testing::{Entry, FakeCar, Signer, release_with, wait_until};
     use std::os::unix::fs::PermissionsExt;
     use std::time::Instant;
     use tempfile::TempDir;
@@ -275,9 +275,7 @@ mod tests {
         let setup = Setup::new();
         setup.publish(Place::Ready, "aio-v1.3.0");
         assert_eq!(setup.begin(Place::Ready), Ok(()));
-        while setup.read("started").is_empty() {
-            thread::sleep(Duration::from_millis(5));
-        }
+        wait_until(&|| !setup.read("started").is_empty());
         let work = setup.store.work();
         assert_eq!(
             setup.read("started"),

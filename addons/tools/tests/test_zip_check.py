@@ -13,6 +13,7 @@ sys.path.insert(0, str(SCRIPT.parent))
 import zip_check  # noqa: E402
 
 PROGRAM = b"the program that was just built"
+UPDATER = zip_check.UPDATER
 BRIDGE = b"#!/bin/sh\nSSID=Hyundai-CarPlay; PSK=__AUTO_PER_CAR_PSK__\n"
 
 
@@ -36,13 +37,16 @@ def good() -> dict[str, bytes]:
         "ioniqapp/payload.sh": b"c",
         "ioniqapp/addons/one/addon.conf": b"d",
     }
+    files |= {f"{UPDATER}{name}": b"x" for name in ("addon.conf", "Updates.qml", "icon.png", "run.sh")}
+    files[f"{UPDATER}updater"] = b"..." + zip_check.PUBLIC_KEY.read_bytes().strip() + b"..."
+    files[f"{UPDATER}release.json"] = b'{"version": "aio-v1.3.0"}'
     return signed(files)
 
 
 def signed(files: dict[str, bytes]) -> dict[str, bytes]:
     files = {name: data for name, data in files.items() if not name.endswith("SHA256SUMS")}
     files["iap2/usb-wifi/etc/SHA256SUMS"] = b"checked by the car"
-    for folder in ("iap2/", "ioniqapp/", ""):
+    for folder in ("iap2/", UPDATER, "ioniqapp/", ""):
         files[f"{folder}SHA256SUMS"] = sums(files, folder)
     return files | {"README-FIRST.txt": b"e", "deploy-all": b"1", "LICENSE": b"f", "NOTICE.md": b"g"}
 
@@ -54,7 +58,7 @@ def problems(tmp_path, files: dict[str, bytes]) -> list[str]:
             archive.writestr(name, data)
     program = tmp_path / "iap2bt"
     program.write_bytes(PROGRAM)
-    return zip_check.problems(made, program)
+    return zip_check.problems(made, program, "aio-v1.3.0")
 
 
 def test_a_good_zip(tmp_path):
@@ -120,15 +124,41 @@ def test_files_of_hyundai(tmp_path):
 
 
 def test_more_add_ons_than_the_car_shows(tmp_path):
-    more = {f"ioniqapp/addons/{name}/addon.conf": b"x" for name in ("two", "three", "four")}
+    more = {f"ioniqapp/addons/{name}/addon.conf": b"x" for name in ("two", "three")}
     assert problems(tmp_path, signed(good() | more)) == []
-    more["ioniqapp/addons/five/addon.conf"] = b"x"
+    more["ioniqapp/addons/four/addon.conf"] = b"x"
     assert problems(tmp_path, signed(good() | more)) == ["5 add-ons: IONIQ Tools shows 4 at most"]
+
+
+def test_without_the_updater_the_next_version_needs_a_stick(tmp_path):
+    files = good()
+    del files[f"{UPDATER}updater"]
+    del files[f"{UPDATER}run.sh"]
+    assert problems(tmp_path, signed(files)) == [f"{UPDATER}run.sh is missing", f"{UPDATER}updater is missing"]
+
+
+def test_an_updater_that_does_not_know_what_it_is(tmp_path):
+    files = signed(good() | {f"{UPDATER}release.json": b'{"version": "aio-v1.2.0"}'})
+    assert problems(tmp_path, files) == [f"{UPDATER}release.json is not aio-v1.3.0"]
+
+
+def test_an_updater_with_another_key(tmp_path):
+    files = signed(good() | {f"{UPDATER}updater": b"a key for tests"})
+    assert problems(tmp_path, files) == [f"{UPDATER}updater does not know our key"]
+
+
+def test_an_updater_that_the_car_would_leave_out(tmp_path):
+    files = good()
+    files[f"{UPDATER}SHA256SUMS"] = files[f"{UPDATER}SHA256SUMS"].replace(b"run.sh", b"walk.sh")
+    assert problems(tmp_path, files) == [
+        f"{UPDATER}SHA256SUMS: run.sh is not listed",
+        f"{UPDATER}SHA256SUMS: walk.sh does not match",
+    ]
 
 
 def test_it_runs_as_a_script(tmp_path, monkeypatch, capsys):
     assert problems(tmp_path, good()) == []
-    arguments = ["zip_check.py", str(tmp_path / "made.zip"), str(tmp_path / "iap2bt")]
+    arguments = ["zip_check.py", str(tmp_path / "made.zip"), str(tmp_path / "iap2bt"), "aio-v1.3.0"]
     monkeypatch.setattr(sys, "argv", arguments)
     with pytest.raises(SystemExit) as ended:
         runpy.run_path(str(SCRIPT), run_name="__main__")

@@ -120,7 +120,14 @@ impl Store {
         fs::create_dir_all(&store.base)
             .or(Err(Problem::Storage))
             .and_then(|()| package::clear(&store.base.join("incoming")))
-            .and_then(|()| package::clear(&store.work()))
+            .and_then(|()| {
+                // While an installation is wanted, its installer may still be reading there
+                if store.state().wanted.is_some() {
+                    Ok(())
+                } else {
+                    package::clear(&store.work())
+                }
+            })
             .map(|()| store)
     }
 
@@ -465,6 +472,19 @@ mod tests {
         car.store();
         assert!(!car.base().join("incoming").exists());
         assert!(!car.base().join("work").exists());
+    }
+
+    #[test]
+    fn what_an_installer_still_reads_stays() {
+        let car = Car::new();
+        let state = State {
+            wanted: Some("aio-v1.3.0".into()),
+            ..State::default()
+        };
+        car.store().save(&state).expect("saved");
+        fs::create_dir_all(car.base().join("work")).expect("made");
+        car.store();
+        assert!(car.base().join("work").exists());
     }
 
     #[test]

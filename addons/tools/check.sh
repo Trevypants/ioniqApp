@@ -46,6 +46,21 @@ licences() {
     cargo deny --locked check
 }
 
+page() {
+    python3 ../scripts/check_qml.py
+    # The same rules as for the original pages: the car's Qt reads no newer JavaScript
+    qmllint updater/package/Updates.qml updater/tests/tst_page.qml
+    port=8799
+    python3 updater/tests/stand_in.py "$port" &
+    stand_in=$!
+    trap 'kill "$stand_in"' EXIT
+    # A warning is a mistake in the page that Qt does not stop for
+    qmltestrunner -input updater/tests/tst_page.qml > "$LOGS/page.out" 2>&1 || { cat "$LOGS/page.out"; return 1; }
+    # Without graphics it ends well and has tested nothing
+    grep -E '^Totals: [1-9][0-9]* passed, 0 failed, 0 skipped' "$LOGS/page.out"
+    if grep 'Updates.qml:[0-9]' "$LOGS/page.out"; then return 1; fi
+}
+
 shell_tests() {
     git -c safe.directory=/repo ls-files -co --exclude-standard '*.sh' | xargs shellcheck -S warning
     find . -path '*/tests/*.sh' -not -path '*/target/*' | sort > "$LOGS/shell-tests"
@@ -60,7 +75,7 @@ shell_tests() {
     python3 tools/shell_coverage.py "$LOGS/kcov/all" "$PWD"
 }
 
-parts="style rust_tests car_binary licences shell_tests"
+parts="style rust_tests car_binary licences page shell_tests"
 for part in $parts; do
     (set -eu; "$part") > "$LOGS/$part.log" 2>&1 &
     echo "$!" > "$LOGS/$part.pid"

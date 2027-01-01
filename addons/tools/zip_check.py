@@ -1,6 +1,6 @@
 """Looks into the finished zip before anybody puts it into a car.
 
-Usage: zip_check.py <zip> <iap2bt>        <iap2bt> is the program that was just built
+Usage: zip_check.py <zip> <iap2bt> <version>        <iap2bt> is the program that was just built
 
 Exit 0 = fine, 1 = something is wrong with it.
 """
@@ -8,6 +8,7 @@ Exit 0 = fine, 1 = something is wrong with it.
 from __future__ import annotations
 
 import hashlib
+import json
 import sys
 import zipfile
 from pathlib import Path, PurePosixPath
@@ -22,6 +23,9 @@ FOLDERS_WITH_SUMS = ("", "iap2/", "ioniqapp/")
 NOT_LISTED = {"README-FIRST.txt", "deploy-all", "LICENSE", "NOTICE.md"}
 ADDONS = "ioniqapp/addons/"
 MOST_ADDONS = 4
+UPDATER = f"{ADDONS}updater/"
+UPDATER_FILES = ("addon.conf", "Updates.qml", "icon.png", "run.sh", "updater", "release.json")
+PUBLIC_KEY = Path(__file__).parents[1] / "updater/keys/release.pub"
 
 
 def is_safe(name: str) -> bool:
@@ -49,7 +53,21 @@ def wrong_sums(files: dict[str, bytes], folder: str) -> list[str]:
     ]
 
 
-def problems(made: Path, program: Path) -> list[str]:
+def wrong_updater(files: dict[str, bytes], version: str) -> list[str]:
+    """The add-on that fetches the next version. Without it, or with a wrong one, that takes a USB stick again."""
+    here = {name[len(UPDATER) :]: data for name, data in files.items() if name.startswith(UPDATER)}
+    found = [f"{UPDATER}{name} is missing" for name in UPDATER_FILES if name not in here]
+    if found:
+        return found
+    found = wrong_sums(files, UPDATER)
+    if json.loads(here["release.json"]) != {"version": version}:
+        found.append(f"{UPDATER}release.json is not {version}")
+    if PUBLIC_KEY.read_bytes().strip() not in here["updater"]:
+        found.append(f"{UPDATER}updater does not know our key")
+    return found
+
+
+def problems(made: Path, program: Path, version: str) -> list[str]:
     with zipfile.ZipFile(made) as archive:
         files = {name: archive.read(name) for name in archive.namelist()}
     found = [f"{name} is no safe path" for name in files if not is_safe(name)]
@@ -64,12 +82,13 @@ def problems(made: Path, program: Path) -> list[str]:
     addons = {name[len(ADDONS) :].partition("/")[0] for name in files if name.startswith(ADDONS)}
     if len(addons) > MOST_ADDONS:
         found.append(f"{len(addons)} add-ons: IONIQ Tools shows {MOST_ADDONS} at most")
+    found += wrong_updater(files, version)
     return found
 
 
 def main(arguments: list[str]) -> int:
-    made, program = arguments
-    found = problems(Path(made), Path(program))
+    made, program, version = arguments
+    found = problems(Path(made), Path(program), version)
     for one in found:
         print(f"❌ {one}", file=sys.stderr)
     return 1 if found else 0

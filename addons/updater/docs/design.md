@@ -40,8 +40,9 @@ both. Looking during the start would keep the phone waiting, on every day that i
 - It looks after a drive: the car is switched off, no phone is connected, and the screen's computer is still on.
 - At most once a day, and only if a saved network is in range. It fetches and checks the new version right away.
 - The message comes at the next start, from what is already in the car. That needs no network.
-- If the car is switched on or a phone connects meanwhile, it stops at once and the hotspot comes back. What was fetched
-  so far is thrown away.
+- If the car is switched on meanwhile, it stops at once and the hotspot comes back. What was fetched so far is thrown away.
+  A phone cannot connect meanwhile: the hotspot is off.
+- Opening a door wakes the screen too. It only looks after the car was really on, once for each drive.
 
 If the computer goes off too soon after a drive, the fallback is looking at the start, once a day. That does delay the
 phone, so it is only built if needed and with the owner's yes.

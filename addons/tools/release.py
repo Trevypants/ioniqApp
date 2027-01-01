@@ -4,6 +4,7 @@ Usage: release.py title <file>            a commit's title starts with a known w
        release.py titles <base> <head>    so does each commit of ours in a pull request
        release.py next                    the tag of the next version, or nothing without a change to the zip
        release.py notes                   what is new in it, and what it is made of
+       release.py manifest <zip>          the same for the add-on in the car, which checks the zip with it
 
 Exit 0 = fine, 1 = a rule is broken, 2 = usage error, or git did not answer.
 """
@@ -11,6 +12,8 @@ Exit 0 = fine, 1 = a rule is broken, 2 = usage error, or git did not answer.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import re
 import sys
 from pathlib import Path
@@ -116,6 +119,25 @@ def notes() -> str:
     return "\n".join(parts)
 
 
+def manifest(file: str) -> str:
+    tag = next_release()
+    made = Path(file)
+    if tag is None or made.name != f"{tag}-USB-Install.zip":
+        raise board.BoardError(f"{made.name} is not the zip of {tag or 'a new version'}")
+    data = made.read_bytes()
+    content = {
+        "format": 1,
+        "version": tag,
+        "zip": made.name,
+        "size": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "ioniq_tools": inside("IONIQ_TOOLS_VERSION"),
+        "addiocable": inside("ADDIOCABLE_VERSION"),
+        "notes": "\n".join(text[0].upper() + text[1:] for _, _, text in changes()),
+    }
+    return json.dumps(content, indent=1, ensure_ascii=False) + "\n"
+
+
 def parsed(arguments: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="release.py", description="Versions of the zip")
     does = parser.add_subparsers(dest="does", required=True)
@@ -125,6 +147,7 @@ def parsed(arguments: list[str] | None) -> argparse.Namespace:
     titles.add_argument("head")
     does.add_parser("next")
     does.add_parser("notes")
+    does.add_parser("manifest").add_argument("zip")
     return parser.parse_args(arguments)
 
 
@@ -139,8 +162,10 @@ def main(arguments: list[str] | None = None) -> int:
         elif given.does == "next":
             if tag := next_release():
                 print(tag)
-        else:
+        elif given.does == "notes":
             print(notes(), end="")
+        else:
+            print(manifest(given.zip), end="")
     except board.BoardError as error:
         print(f"❌ {error}", file=sys.stderr)
         return 2

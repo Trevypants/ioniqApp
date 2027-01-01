@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import runpy
 import subprocess
@@ -163,6 +165,33 @@ def test_the_notes_say_what_is_new_and_what_is_inside(repo):
 def test_notes_leave_out_an_empty_part(repo):
     commit("fix: the tile")
     assert "## New" not in release.notes()
+
+
+def test_the_manifest_describes_the_zip(repo, tmp_path, capsys):
+    git("tag", "aio-v1.2.0")
+    commit("feat(maps): count with the car's consumption")
+    commit("docs: words")
+    made = tmp_path / "aio-v1.3.0-USB-Install.zip"
+    made.write_bytes(b"zip")
+    assert release.main(["manifest", str(made)]) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "format": 1,
+        "version": "aio-v1.3.0",
+        "zip": "aio-v1.3.0-USB-Install.zip",
+        "size": 3,
+        "sha256": hashlib.sha256(b"zip").hexdigest(),
+        "ioniq_tools": "v2.8.66",
+        "addiocable": "car-v1.2.104-1",
+        "notes": "Count with the car's consumption",
+    }
+
+
+@pytest.mark.parametrize("message", ["fix: a", "docs: a"])
+def test_a_manifest_for_another_version_is_an_error(repo, tmp_path, message):
+    git("tag", "aio-v1.2.0")
+    commit(message)
+    with pytest.raises(release.board.BoardError, match="is not the zip of"):
+        release.manifest(str(tmp_path / "aio-v1.3.0-USB-Install.zip"))
 
 
 def test_a_bundle_file_without_a_version_is_an_error(repo):

@@ -127,7 +127,7 @@ pub fn unless_started(car: &dyn Car, stop: &Stop, work: &mut dyn FnMut()) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{FakeCar, FakeGithub, Signer, release};
+    use crate::testing::{FakeCar, FakeGithub, Signer, release, wait_until};
     use tempfile::TempDir;
 
     const NOW: u64 = 1_800_000_000;
@@ -358,9 +358,7 @@ mod tests {
         unless_started(&car, &stop, &mut || {
             assert!(!stop.is_set());
             *car.ignition.lock().expect("the ignition") = Some(true);
-            while !stop.is_set() {
-                thread::sleep(Duration::from_millis(5));
-            }
+            wait_until(&|| stop.is_set());
         });
     }
 

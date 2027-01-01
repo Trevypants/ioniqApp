@@ -13,7 +13,12 @@ from collections.abc import Iterable
 FUNCTION = re.compile(r"^[0-9a-f]+ <(.*)>:$")
 INSTRUCTION = re.compile(r"^ *[0-9a-f]+:\t(.*?) *$")
 # These libraries ask the processor what it can do before they use such a function.
-ASKS_FIRST = re.compile(r"^_?ring_core_|memchr::arch::x86_64::avx2")
+ASKS_FIRST = re.compile(
+    r"^_?ring_core_|memchr::arch::x86_64::(?:avx2|memchr::\w+::find_avx2)|crc32fast::specialized::pclmulqdq::calculate_avx"
+    # Steps inside functions of ring, in assembly and without its name in front
+    r"|^(?:_aesni_ctr32_(?:ghash_)?6x|mulx4x_internal|__bn_sqrx8x_reduction|__bn_postx4x_internal"
+    r"|__ecp_nistz256_(?:mul|sqr)_montx)$"
+)
 # tzcnt is not here: older processors read it as bsf, and the compiler only uses it where both give the same.
 MISSING = re.compile(
     r"^(?:(?:\{\w+\}|[cdefgs]s|lock|rep\w*|data16|notrack|bnd) +)*"

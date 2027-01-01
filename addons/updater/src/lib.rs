@@ -9,7 +9,9 @@ pub mod local;
 pub mod look;
 pub mod manifest;
 pub mod package;
+pub mod program;
 pub mod real_car;
+pub mod server;
 pub mod store;
 #[cfg(test)]
 mod testing;
