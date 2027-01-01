@@ -171,6 +171,15 @@ Item {
             compare(orders(), []);
         }
 
+        function test_the_installer_stops_the_program_behind_the_page() {
+            open(facts({"doing": "installing", "can_install": false}));
+            stand(facts({}), 0, true);
+            tryCompare(screen.page, "reached", false, 4000);
+            verify(part("note").text.indexOf("Do not switch the car off") > 0);
+            compare(part("note").color, screen.page.ink);
+            verify(!part("look").enabled);
+        }
+
         function test_goes_back() {
             open(facts({"before": "1.1.0", "note": "Version 1.2.0 is installed."}));
             compare(part("note").text, "Version 1.2.0 is installed.");

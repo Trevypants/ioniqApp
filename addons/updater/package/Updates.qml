@@ -27,6 +27,8 @@ Rectangle {
     property string order: ""
     property int waited: 0
     property string doing: facts ? facts.doing : "idle"
+    // The installer stops the program behind this page. That it does not answer then is as it should be
+    property bool lost: !reached && doing !== "installing"
     property bool usable: reached && facts !== null && doing === "idle" && order === ""
 
     function ask(method, path) {
@@ -274,9 +276,9 @@ Rectangle {
             textFormat: Text.PlainText
             font.family: "HKMC_FONT_B"
             font.pixelSize: 30
-            color: !page.reached || (page.facts && page.doing === "idle" && !page.facts.good) ? page.bad : page.ink
+            color: page.lost || (page.facts && page.doing === "idle" && !page.facts.good) ? page.bad : page.ink
             text: {
-                if (!page.reached)
+                if (page.lost)
                     return "The program behind this page does not answer. If this stays, install again from a USB stick.";
                 if (!page.facts)
                     return "";

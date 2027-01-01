@@ -61,6 +61,10 @@ page() {
     if grep 'Updates.qml:[0-9]' "$LOGS/page.out"; then return 1; fi
 }
 
+whole_way() {
+    python3 -B updater/tests/whole_way.py /target/whole-way
+}
+
 shell_tests() {
     git -c safe.directory=/repo ls-files -co --exclude-standard '*.sh' | xargs shellcheck -S warning
     find . -path '*/tests/*.sh' -not -path '*/target/*' | sort > "$LOGS/shell-tests"
@@ -75,7 +79,7 @@ shell_tests() {
     python3 tools/shell_coverage.py "$LOGS/kcov/all" "$PWD"
 }
 
-parts="style rust_tests car_binary licences page shell_tests"
+parts="style rust_tests car_binary licences page whole_way shell_tests"
 for part in $parts; do
     (set -eu; "$part") > "$LOGS/$part.log" 2>&1 &
     echo "$!" > "$LOGS/$part.pid"
