@@ -37,8 +37,15 @@ car_binary() {
     program=/target/car/x86_64-unknown-linux-musl/release/updater
     readelf -h "$program" | grep -q 'Type: *EXEC'
     python3 ../tools/check_cpu.py "$program"
-    # The newest processor in this emulator that has no AVX, like the car's
-    qemu-x86_64 -cpu Westmere "$program" --version
+}
+
+# The tests once more, built as for the car, on a processor that can do no more than the car's: the newest one in this
+# emulator without AVX, and two things that every Atom has on top
+car_processor() {
+    cd updater
+    CARGO_TARGET_DIR=/target/car-tests \
+        CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUNNER="qemu-x86_64 -cpu Westmere,+movbe,+rdrand" \
+        cargo test --locked --target x86_64-unknown-linux-musl
 }
 
 licences() {
@@ -79,7 +86,7 @@ shell_tests() {
     python3 tools/shell_coverage.py "$LOGS/kcov/all" "$PWD"
 }
 
-parts="style rust_tests car_binary licences page whole_way shell_tests"
+parts="style rust_tests car_binary car_processor licences page whole_way shell_tests"
 for part in $parts; do
     (set -eu; "$part") > "$LOGS/$part.log" 2>&1 &
     echo "$!" > "$LOGS/$part.pid"
