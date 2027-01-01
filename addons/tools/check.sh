@@ -1,15 +1,32 @@
 #!/bin/bash
 # Every check of our add-ons. Runs in the image of tools/Dockerfile:
 #   addons/tools/check.sh           builds the image and runs the checks in it
-#   addons/tools/check.sh inside    the checks themselves
+#   addons/tools/check.sh inside <parts>    the checks themselves
 # The parts do not depend on each other and run at the same time. Each writes its own log.
 set -eu
 cd "$(dirname "$0")/.."
 
 if [ "${1:-}" != inside ]; then
     docker build -q -t ioniq-addons-check - < tools/Dockerfile > /dev/null
-    exec docker run --rm --init -v "$PWD/..:/repo" -v ioniq-addons-cargo:/usr/local/cargo/registry \
-        -v ioniq-addons-target:/target ioniq-addons-check /repo/addons/tools/check.sh inside
+    inside() {
+        docker run --rm --init --cap-add NET_ADMIN -v "$PWD/..:/repo" -v ioniq-addons-cargo:/usr/local/cargo/registry \
+            -v ioniq-addons-target:/target ioniq-addons-check /repo/addons/tools/check.sh inside "$@"
+    }
+    parts="page whole_way shell_tests"
+    for addon in updater comfort; do
+        for part in style rust_tests car_binary car_processor licences; do
+            parts="$parts $part:$addon"
+        done
+    done
+    # In a container of its own: like whole_way it puts everything where it is in the car
+    inside card &
+    card=$!
+    failed=0
+    # shellcheck disable=SC2086 # one word for each part
+    inside $parts || failed=1
+    wait "$card" || failed=1
+    [ "$failed" = 0 ] && echo "ALL PASS"
+    exit "$failed"
 fi
 
 LOGS=$(mktemp -d)
@@ -17,7 +34,7 @@ trap 'rm -rf "$LOGS"' EXIT
 export CARGO_TERM_COLOR=never
 
 style() {
-    cd updater
+    cd "$1"
     cargo fmt --check
     CARGO_TARGET_DIR=/target/style cargo clippy --locked --all-targets
     # Names that start with an underscore hide something that is not used
@@ -25,16 +42,16 @@ style() {
 }
 
 rust_tests() {
-    cd updater
-    CARGO_TARGET_DIR=/target/tests cargo llvm-cov --locked --all-targets --show-missing-lines \
+    cd "$1"
+    CARGO_TARGET_DIR="/target/tests-$1" cargo llvm-cov --locked --all-targets --show-missing-lines \
         --fail-under-lines 100 --fail-under-functions 100 --fail-under-regions 100
 }
 
 car_binary() {
-    cd updater
+    cd "$1"
     CARGO_TARGET_DIR=/target/car \
         cargo build --locked --release --target x86_64-unknown-linux-musl
-    program=/target/car/x86_64-unknown-linux-musl/release/updater
+    program=/target/car/x86_64-unknown-linux-musl/release/$1
     readelf -h "$program" | grep -q 'Type: *EXEC'
     python3 ../tools/check_cpu.py "$program"
 }
@@ -42,21 +59,27 @@ car_binary() {
 # The tests once more, built as for the car, on a processor that can do no more than the car's: the newest one in this
 # emulator without AVX, and two things that every Atom has on top
 car_processor() {
-    cd updater
+    cd "$1"
+    # This emulator does not know the car's network. What listens to it is tested without the emulator, in rust_tests
+    without=""
+    if [ "$1" = comfort ]; then
+        without="--skip cli::tests::serves --skip ear::tests::hears --skip program::tests::a_sender --skip program::tests::a_tap"
+    fi
+    # shellcheck disable=SC2086 # several words
     CARGO_TARGET_DIR=/target/car-tests \
         CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUNNER="qemu-x86_64 -cpu Westmere,+movbe,+rdrand" \
-        cargo test --locked --target x86_64-unknown-linux-musl
+        cargo test --locked --target x86_64-unknown-linux-musl -- $without
 }
 
 licences() {
-    cd updater
+    cd "$1"
     cargo deny --locked check
 }
 
 page() {
     python3 ../scripts/check_qml.py
     # The same rules as for the original pages: the car's Qt reads no newer JavaScript
-    qmllint updater/package/Updates.qml updater/tests/tst_page.qml
+    qmllint updater/package/Updates.qml updater/tests/tst_page.qml comfort/package/Comfort.qml comfort/tests/tst_card.qml
     port=8799
     python3 updater/tests/stand_in.py "$port" &
     stand_in=$!
@@ -70,6 +93,14 @@ page() {
 
 whole_way() {
     python3 -B updater/tests/whole_way.py /target/whole-way
+}
+
+card() {
+    cd comfort
+    CARGO_TARGET_DIR=/target/card cargo build --locked
+    python3 -B tests/car.py /target/card/debug/comfort > "$LOGS/card.out" 2>&1 || { cat "$LOGS/card.out"; return 1; }
+    grep -E '^Totals: [1-9][0-9]* passed, 0 failed, 0 skipped' "$LOGS/card.out"
+    if grep -E '(Comfort|Card).qml:[0-9]' "$LOGS/card.out"; then return 1; fi
 }
 
 shell_tests() {
@@ -86,9 +117,11 @@ shell_tests() {
     python3 tools/shell_coverage.py "$LOGS/kcov/all" "$PWD"
 }
 
-parts="style rust_tests car_binary car_processor licences page whole_way shell_tests"
+shift
+parts=$*
+[ -n "$parts" ] || { echo "which parts?" >&2; exit 2; }
 for part in $parts; do
-    (set -eu; "$part") > "$LOGS/$part.log" 2>&1 &
+    (set -eu; "${part%:*}" "${part#*:}") > "$LOGS/$part.log" 2>&1 &
     echo "$!" > "$LOGS/$part.pid"
 done
 failed=""
@@ -102,4 +135,3 @@ for part in $parts; do
     fi
 done
 [ -z "$failed" ] || { echo "FAILED:$failed"; exit 1; }
-echo "ALL PASS"

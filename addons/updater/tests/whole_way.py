@@ -68,7 +68,7 @@ def openssl(*arguments: str, given: bytes = b"") -> bytes:
 
 
 def package(program: Path, version: str, folder: Path) -> None:
-    subprocess.run([sys.executable, HERE.parent / "tools/package.py", program, version, folder], check=True)
+    subprocess.run([sys.executable, HERE.parent / "tools/package.py", "updater", program, version, folder], check=True)
 
 
 def release(version: str, key: Path, program: Path, folder: Path) -> None:

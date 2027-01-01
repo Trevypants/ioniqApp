@@ -1,6 +1,6 @@
-"""Makes the folder of the add-on "Updates", as it goes into the zip.
+"""Makes the folder of an add-on, as it goes into the zip.
 
-Usage: package.py <program> <version> <folder>        <program> is the one built for the car
+Usage: package.py <add-on> <program> <version> <folder>        <program> is the one built for the car
 """
 
 from __future__ import annotations
@@ -26,22 +26,23 @@ def picture(x: float, y: float, _theme: str) -> tuple[float, float]:
     return tray - 3.2, arrow - 4
 
 
-def package(program: Path, version: str, folder: Path) -> None:
+def package(addon: str, program: Path, version: str, folder: Path) -> None:
     folder.mkdir(parents=True)
-    for file in sorted((ADDONS / "updater/package").iterdir()):
+    for file in sorted((ADDONS / addon / "package").iterdir()):
         shutil.copyfile(file, folder / file.name)
-    shutil.copyfile(program, folder / "updater")
-    for name in ("run.sh", "updater"):
+    shutil.copyfile(program, folder / addon)
+    for name in ("run.sh", addon):
         (folder / name).chmod(0o755)
-    (folder / "release.json").write_text(json.dumps({"version": version}) + "\n", encoding="utf-8")
-    icons.write_icon_png(folder / "icon.png", icons.render(picture, "hyundai"))
+    if addon == "updater":
+        (folder / "release.json").write_text(json.dumps({"version": version}) + "\n", encoding="utf-8")
+        icons.write_icon_png(folder / "icon.png", icons.render(picture, "hyundai"))
     sums = [f"{hashlib.sha256(file.read_bytes()).hexdigest()}  {file.name}\n" for file in sorted(folder.iterdir())]
     (folder / "SHA256SUMS").write_text("".join(sums), encoding="utf-8")
 
 
 def main(arguments: list[str]) -> int:
-    program, version, folder = arguments
-    package(Path(program), version, Path(folder))
+    addon, program, version, folder = arguments
+    package(addon, Path(program), version, Path(folder))
     return 0
 
 

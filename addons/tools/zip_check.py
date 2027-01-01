@@ -22,9 +22,14 @@ FOLDERS_WITH_SUMS = ("", "iap2/", "ioniqapp/")
 # Added after the checksums were made, by addioCable's make-aio.sh. It also leaves out every checksum list.
 NOT_LISTED = {"README-FIRST.txt", "deploy-all", "LICENSE", "NOTICE.md"}
 ADDONS = "ioniqapp/addons/"
-MOST_ADDONS = 4
+MOST_TILES = 4
 UPDATER = f"{ADDONS}updater/"
 UPDATER_FILES = ("addon.conf", "Updates.qml", "icon.png", "run.sh", "updater", "release.json")
+COMFORT = f"{ADDONS}comfort/"
+COMFORT_FILES = ("addon.conf", "Comfort.qml", "run.sh", "comfort")
+CARD = "ioniqapp/ui/IoniqSplitPanel.qml"
+TOOLS_VERSION = "ioniqapp/bin/version.txt"
+BUNDLE = Path(__file__).parents[1] / "bundle.env"
 PUBLIC_KEY = Path(__file__).parents[1] / "updater/keys/release.pub"
 
 
@@ -67,6 +72,24 @@ def wrong_updater(files: dict[str, bytes], version: str) -> list[str]:
     return found
 
 
+def wrong_comfort(files: dict[str, bytes]) -> list[str]:
+    """The seats on the card beside Android Auto: the add-on, and the original card with our change that loads it."""
+    found = [f"{COMFORT}{name} is missing" for name in COMFORT_FILES if f"{COMFORT}{name}" not in files]
+    if not found:
+        found = wrong_sums(files, COMFORT)
+    if b"addons/comfort/Comfort.qml" not in files.get(CARD, b""):
+        found.append(f"{CARD} does not load the seats")
+    return found
+
+
+def wrong_version(files: dict[str, bytes]) -> list[str]:
+    """After an installation the updater compares this file with the version that it wanted."""
+    lines = BUNDLE.read_text(encoding="utf-8").splitlines()
+    wanted = next(line.partition("=")[2] for line in lines if line.startswith("IONIQ_TOOLS_VERSION="))
+    found = files.get(TOOLS_VERSION, b"nothing").decode().strip()
+    return [] if found == wanted else [f"{TOOLS_VERSION} says {found} and not {wanted}"]
+
+
 def problems(made: Path, program: Path, version: str) -> list[str]:
     with zipfile.ZipFile(made) as archive:
         files = {name: archive.read(name) for name in archive.namelist()}
@@ -79,10 +102,13 @@ def problems(made: Path, program: Path, version: str) -> list[str]:
     if BRIDGE in files and PASSWORD_PER_CAR not in files[BRIDGE].splitlines():
         found.append(f"{BRIDGE} does not make a password per car")
     found += [f"{name} belongs to Hyundai" for name in files if name.startswith("ioniqapp/qml/")]
-    addons = {name[len(ADDONS) :].partition("/")[0] for name in files if name.startswith(ADDONS)}
-    if len(addons) > MOST_ADDONS:
-        found.append(f"{len(addons)} add-ons: IONIQ Tools shows {MOST_ADDONS} at most")
+    confs = [data for name, data in files.items() if name.startswith(ADDONS) and name.endswith("/addon.conf")]
+    tiles = sum(line.startswith(b"PAGE=") for conf in confs for line in conf.splitlines())
+    if tiles > MOST_TILES:
+        found.append(f"{tiles} add-ons with a tile: IONIQ Tools shows {MOST_TILES} at most")
     found += wrong_updater(files, version)
+    found += wrong_comfort(files)
+    found += wrong_version(files)
     return found
 
 

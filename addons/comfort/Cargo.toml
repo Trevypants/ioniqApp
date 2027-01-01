@@ -1,0 +1,27 @@
+[package]
+name = "comfort"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Seat and steering wheel controls on the card beside Android Auto"
+publish = false
+
+[dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints.rust]
+warnings = "deny"
+
+[lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+let_underscore_untyped = "deny"
+let_underscore_must_use = "deny"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"

@@ -25,6 +25,15 @@ jobs:
         with:
           persist-credentials: false
 
+      # For the tests that listen to a car: a network like the car's, without one
+      - name: Virtual car network
+        run: |
+          sudo modprobe vcan || {
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)"
+            sudo modprobe vcan
+          }
+
       - name: Check
         run: addons/tools/check.sh
 
