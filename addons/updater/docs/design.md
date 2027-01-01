@@ -2,8 +2,6 @@
 
 Issue: #16
 
-Waiting for the owner's approval.
-
 "My call" = a choice made while writing, open to change.
 
 ## Intent
@@ -57,7 +55,8 @@ phone, so it is only built if needed and with the owner's yes.
 4. **Keep a way back:** the package of the version in the car is kept too. It is fetched first if it is not there.
 5. **Install:** unpack into a folder on the car's own storage and start the zip's `payload.sh` with that folder. Both
    installers take the folder as an argument, check every file again, and restart the screen, as with a stick.
-6. **After the restart:** compare the version in the car with the one that was wanted, and show the result.
+6. **After the restart:** compare the versions in the car with the ones that were wanted, for addioCable and IONIQ Tools
+   each, and show the result.
 
 The installer stops all add-ons, this one too. So the installation runs as a process of its own, from a copy.
 
@@ -92,7 +91,8 @@ The installer stops all add-ons, this one too. So the installation runs as a pro
 
 - Which signal says "P and standing still" on this car. The logs of #2 can show it. Until then "Install" stays off.
 - Whether both installers work from the car's own storage. The code says so, nobody has tried it.
-- How long the screen's computer stays on after a drive, and which signal says that the car was switched off.
+- How long the screen's computer stays on after a drive. Whether the car is switched on is known: the app manager answers
+  `ask_ign_status`, and IONIQ Tools uses it.
 - Whether looking for updates and returning to wireless CarPlay goes smoothly.
 - Whether the home network reaches the parked car.
 
