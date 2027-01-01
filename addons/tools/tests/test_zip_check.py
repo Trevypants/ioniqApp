@@ -14,6 +14,7 @@ import zip_check  # noqa: E402
 
 PROGRAM = b"the program that was just built"
 UPDATER = zip_check.UPDATER
+COMFORT = zip_check.COMFORT
 BRIDGE = b"#!/bin/sh\nSSID=Hyundai-CarPlay; PSK=__AUTO_PER_CAR_PSK__\n"
 
 
@@ -40,13 +41,15 @@ def good() -> dict[str, bytes]:
     files |= {f"{UPDATER}{name}": b"x" for name in ("addon.conf", "Updates.qml", "icon.png", "run.sh")}
     files[f"{UPDATER}updater"] = b"..." + zip_check.PUBLIC_KEY.read_bytes().strip() + b"..."
     files[f"{UPDATER}release.json"] = b'{"version": "aio-v1.3.0"}'
+    files |= {f"{COMFORT}{name}": b"y" for name in zip_check.COMFORT_FILES}
+    files[zip_check.CARD] = b"Loader { source: 'addons/comfort/Comfort.qml' }"
     return signed(files)
 
 
 def signed(files: dict[str, bytes]) -> dict[str, bytes]:
     files = {name: data for name, data in files.items() if not name.endswith("SHA256SUMS")}
     files["iap2/usb-wifi/etc/SHA256SUMS"] = b"checked by the car"
-    for folder in ("iap2/", UPDATER, "ioniqapp/", ""):
+    for folder in ("iap2/", UPDATER, COMFORT, "ioniqapp/", ""):
         files[f"{folder}SHA256SUMS"] = sums(files, folder)
     return files | {"README-FIRST.txt": b"e", "deploy-all": b"1", "LICENSE": b"f", "NOTICE.md": b"g"}
 
@@ -124,10 +127,10 @@ def test_files_of_hyundai(tmp_path):
 
 
 def test_more_add_ons_than_the_car_shows(tmp_path):
-    more = {f"ioniqapp/addons/{name}/addon.conf": b"x" for name in ("two", "three")}
+    more = {f"ioniqapp/addons/{name}/addon.conf": b"NAME=x\nPAGE=x.qml\n" for name in "1234"}
     assert problems(tmp_path, signed(good() | more)) == []
-    more["ioniqapp/addons/four/addon.conf"] = b"x"
-    assert problems(tmp_path, signed(good() | more)) == ["5 add-ons: IONIQ Tools shows 4 at most"]
+    more["ioniqapp/addons/5/addon.conf"] = b"PAGE=x.qml"
+    assert problems(tmp_path, signed(good() | more)) == ["5 add-ons with a tile: IONIQ Tools shows 4 at most"]
 
 
 def test_without_the_updater_the_next_version_needs_a_stick(tmp_path):
@@ -166,3 +169,13 @@ def test_it_runs_as_a_script(tmp_path, monkeypatch, capsys):
     (tmp_path / "iap2bt").write_bytes(b"other")
     assert zip_check.main(arguments[1:]) == 1
     assert "not the program" in capsys.readouterr().err
+
+
+def test_the_seats_are_there_and_the_card_loads_them(tmp_path):
+    files = good()
+    del files[f"{COMFORT}comfort"]
+    files[zip_check.CARD] = b"the original card"
+    assert problems(tmp_path, signed(files)) == [
+        f"{COMFORT}comfort is missing",
+        "ioniqapp/ui/IoniqSplitPanel.qml does not load the seats",
+    ]

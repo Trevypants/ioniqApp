@@ -6,6 +6,7 @@ and these add-ons. [bundle.env](bundle.env) says which versions.
 | Folder | What it is |
 | --- | --- |
 | [updater](updater/docs/design.md) | The tile "Updates": fetches a new version over Wi-Fi after a drive, and installs it after a tap in the parked car |
+| [comfort](comfort/docs/design.md) | Both front seats and the steering wheel on the card beside Android Auto |
 | [maps-range](maps-range/docs/design.md) | The battery's range in Maps, counted with the car's own consumption. The change itself is in our fork of addioCable |
 | [phone-switch](phone-switch/docs/design.md) | Switching between phones. Designed, not built |
 | [pipelines](pipelines/docs/design.md) | How the zip gets its version, and how it is built and released |

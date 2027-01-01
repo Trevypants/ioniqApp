@@ -1,0 +1,28 @@
+--- a/ui/IoniqSplitPanel.qml
++++ b/ui/IoniqSplitPanel.qml
+@@ -531,6 +531,7 @@
+     // Forwarded tap from QHMI_RingList / QHMI_RingList4G
+     function omTap(x, y) {
+         y -= area.y
++        if (comfort.showing && comfort.item.tap(x, y)) return
+         if (y >= 336) {
+             var i = Math.floor((y - 336) / 94) * 2 + (x >= 312 ? 1 : 0)
+             if (i < 0 || i > 5 || x > 595) return
+@@ -784,8 +785,16 @@
+             }
+         }
+ 
++        // The add-on "comfort": seats and steering wheel instead of the last two tiles, while its program runs
++        Loader {
++            id: comfort
++            property bool showing: item !== null && item.showing
++            source: "file:///rw_data/ioniqapp/addons/comfort/Comfort.qml"
++            onLoaded: item.card = root
++        }
++
+         Repeater {
+-            model: 6
++            model: comfort.showing ? 4 : 6
+             Rectangle {
+                 property var t: root.tile(root.tl[index])
+                 x: index % 2 ? 315 : 40; y: 338 + Math.floor(index / 2) * 94

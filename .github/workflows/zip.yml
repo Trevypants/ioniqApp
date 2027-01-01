@@ -166,18 +166,25 @@ jobs:
           OUT=build/iap2-bridge/out/cpaac-sock ./scripts/build-socketonly-shim.sh
           PUBLIC_RELEASE=1 CPINC=build/iap2-bridge/out/cpaac-sock/cpaac.inc ./build/iap2-bridge/make_bundle.sh
 
+      # It stops here when their card has changed so much that our change does not fit any more.
+      - name: Put our seats into the card of IONIQ Tools
+        run: git -C ioniqtools apply --verbose "$PWD/ours/addons/comfort/card.patch"
+
       - name: Build IONIQ Tools
         run: make -C ioniqtools release
 
       # In the image of the add-ons' own checks, so that the zip gets the program that they looked at.
-      - name: Build our add-on
+      - name: Build our add-ons
         run: |
           docker build -q -t addons - < ours/addons/tools/Dockerfile
-          docker run --rm -v "$PWD/ours:/repo" -w /repo/addons/updater addons bash -euc '
-            cargo build --locked --release --target x86_64-unknown-linux-musl
-            python3 ../tools/check_cpu.py target/x86_64-unknown-linux-musl/release/updater'
-          python3 ours/addons/tools/package.py ours/addons/updater/target/x86_64-unknown-linux-musl/release/updater \
-            "$VERSION" ioniqtools/build/release/ioniqapp/addons/updater
+          for addon in updater comfort; do
+            docker run --rm -v "$PWD/ours:/repo" -w "/repo/addons/$addon" addons bash -euc '
+              cargo build --locked --release --target x86_64-unknown-linux-musl
+              python3 ../tools/check_cpu.py "target/x86_64-unknown-linux-musl/release/$1"' build "$addon"
+            python3 ours/addons/tools/package.py "$addon" \
+              "ours/addons/$addon/target/x86_64-unknown-linux-musl/release/$addon" \
+              "$VERSION" "ioniqtools/build/release/ioniqapp/addons/$addon"
+          done
 
       - name: Make the zip
         run: ./addiocable/scripts/make-aio.sh --ioniqapp-dir ioniqtools --zips-dir made

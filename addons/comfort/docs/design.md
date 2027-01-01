@@ -47,12 +47,16 @@ Android Auto. Its bottom row gets controls for both front seats and the steering
 - Nothing is sent without a tap. A tap older than 3 seconds is thrown away, also after a restart of the program.
 - No command when the car has said nothing about that seat or the wheel, or not what it can do.
 - If the car does not follow, that is shown. Nothing is tried again by itself.
+- If the car has not said everything by 5, 30 and 120 seconds after the start, it is asked to, as its own screen does at the
+  start. That changes nothing in the car.
 
 ## Tests
 
 - First the test, then the code; 100% coverage of the program. The row is tested in the real card, by day and by night.
 - The whole way on a computer: a tap in the card, the command that leaves, the car's answer, the card.
 - The patch is applied to the version of IONIQ Tools that the zip is built from.
+- The car's network is a virtual one there, with real messages. The emulator of the car's processor cannot pass those on, so
+  the tests that listen run outside it.
 
 ## To find out in the car
 

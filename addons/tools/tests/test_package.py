@@ -25,7 +25,7 @@ def test_the_folder_is_complete(tmp_path, monkeypatch):
     program = tmp_path / "built"
     program.write_bytes(b"the program")
     folder = tmp_path / "addons/updater"
-    monkeypatch.setattr(sys, "argv", ["package.py", str(program), "aio-v1.3.0", str(folder)])
+    monkeypatch.setattr(sys, "argv", ["package.py", "updater", str(program), "aio-v1.3.0", str(folder)])
     with pytest.raises(SystemExit) as end:
         runpy.run_path(str(SCRIPT), run_name="__main__")
     assert end.value.code == 0
@@ -42,3 +42,11 @@ def test_the_folder_is_complete(tmp_path, monkeypatch):
     assert all((folder / name).stat().st_mode & 0o111 for name in ("run.sh", "updater"))
     sums = dict(reversed(line.split("  ")) for line in files.pop("SHA256SUMS").decode().splitlines())
     assert sums == {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+
+
+def test_an_add_on_without_a_tile_has_no_icon(tmp_path):
+    program = tmp_path / "built"
+    program.write_bytes(b"the program")
+    package.package("comfort", program, "aio-v1.3.0", tmp_path / "comfort")
+    files = sorted(file.name for file in (tmp_path / "comfort").iterdir())
+    assert files == ["Comfort.qml", "SHA256SUMS", "addon.conf", "comfort", "run.sh"]
