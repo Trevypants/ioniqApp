@@ -101,6 +101,8 @@ jobs:
     if: github.event_name == 'pull_request' || needs.version.outputs.tag != ''
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    env:
+      VERSION: ${{ needs.version.outputs.tag || 'aio-test' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -167,17 +169,26 @@ jobs:
       - name: Build IONIQ Tools
         run: make -C ioniqtools release
 
+      # In the image of the add-ons' own checks, so that the zip gets the program that they looked at.
+      - name: Build our add-on
+        run: |
+          docker build -q -t addons - < ours/addons/tools/Dockerfile
+          docker run --rm -v "$PWD/ours:/repo" -w /repo/addons/updater addons bash -euc '
+            cargo build --locked --release --target x86_64-unknown-linux-musl
+            python3 ../tools/check_cpu.py target/x86_64-unknown-linux-musl/release/updater'
+          python3 ours/addons/tools/package.py ours/addons/updater/target/x86_64-unknown-linux-musl/release/updater \
+            "$VERSION" ioniqtools/build/release/ioniqapp/addons/updater
+
       - name: Make the zip
         run: ./addiocable/scripts/make-aio.sh --ioniqapp-dir ioniqtools --zips-dir made
 
       - name: Look into the zip
         run: |
           python3 ours/addons/tools/zip_check.py made/IONIQ-AIO-USB-Install.zip \
-            addiocable/third_party/ioniq5-mods/iap2-bridge/target/x86_64-unknown-linux-musl/release/iap2bt
+            addiocable/third_party/ioniq5-mods/iap2-bridge/target/x86_64-unknown-linux-musl/release/iap2bt \
+            "$VERSION"
 
       - name: Name the files after our version
-        env:
-          VERSION: ${{ needs.version.outputs.tag || 'aio-test' }}
         run: |
           mkdir zips
           for kind in Install Collect-Logs Uninstall; do
@@ -201,9 +212,16 @@ jobs:
     if: github.event_name == 'push' && needs.version.outputs.tag != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    environment: release # only main may use its signing key
     permissions:
       contents: write # the release and its tag
     steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
       - name: Fetch the zips
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -215,6 +233,17 @@ jobs:
         with:
           name: notes
 
+      # The add-on "Updates" in the car takes only a zip that this file describes, signed with this key.
+      - name: Describe the zip and sign that
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          (cd zips && sha256sum -c SHA256SUMS.txt)
+          python3 addons/tools/release.py manifest "zips/$TAG-USB-Install.zip" > "zips/$TAG-update.json"
+          addons/tools/sign.sh "zips/$TAG-update.json" addons/updater/keys/release.pub
+
       - name: Publish, as not yet tried in the car
         env:
           GH_TOKEN: ${{ github.token }}
@@ -222,6 +251,5 @@ jobs:
           TAG: ${{ needs.version.outputs.tag }}
         run: |
           set -euo pipefail
-          (cd zips && sha256sum -c SHA256SUMS.txt)
           gh release create "$TAG" zips/* --prerelease --target "$GITHUB_SHA" \
             --title "$TAG, not yet tried in the car" --notes-file notes.md

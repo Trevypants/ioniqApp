@@ -1,2 +1,6 @@
 __pycache__/
 .coverage
+/*/target/
+/tools/target/
+!/*/package/icon.png
+*.log

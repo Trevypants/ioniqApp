@@ -1,0 +1,4 @@
+# The car: an Atom (Silvermont) with an old system library, so everything is in the program itself.
+[target.x86_64-unknown-linux-musl]
+linker = "rust-lld"
+rustflags = ["-Ctarget-cpu=silvermont", "-Crelocation-model=static", "-Ctarget-feature=+crt-static"]
