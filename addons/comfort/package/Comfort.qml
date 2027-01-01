@@ -20,9 +20,8 @@ Item {
 
     // Heating and cooling. The card has its other words in these languages, but not these two
     property var words: ({
-        "da": ["Varme", "Køl"], "de": ["Warm", "Kühl"], "es": ["Calor", "Frío"], "fr": ["Chaud", "Froid"],
-        "it": ["Caldo", "Freddo"], "pl": ["Ciepło", "Chłód"], "sk": ["Teplo", "Chlad"], "sv": ["Värme", "Kyla"],
-        "tr": ["Sıcak", "Soğuk"]
+        "de": ["Warm", "Kühl"], "es": ["Calor", "Frío"], "fr": ["Chaud", "Froid"], "it": ["Caldo", "Freddo"],
+        "pl": ["Ciepło", "Chłód"], "sk": ["Teplo", "Chlad"], "sv": ["Värme", "Kyla"], "tr": ["Sıcak", "Soğuk"]
     })
     function word(which) { return (words[card.appLang] || ["Heat", "Cool"])[which]; }
 

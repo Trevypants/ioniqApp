@@ -9,6 +9,8 @@ use crate::seat::Seat;
 const TOGETHER: Duration = Duration::from_millis(300);
 /// So long the wanted state is shown. Then the real one again.
 const PATIENCE: Duration = Duration::from_secs(3);
+/// So long after a second command, the car may still tell what the first one did.
+const SETTLED: Duration = Duration::from_secs(1);
 
 /// The car's numbers for its messages.
 pub const CLIMATE: u32 = 0x380;
@@ -74,8 +76,10 @@ impl<T: PartialEq + Copy> Goal<T> {
 
     /// Whether it is still wanted: not once the car has done it, and not for ever.
     fn open(&self, real: T, now: Duration) -> bool {
-        self.sent
-            .is_none_or(|sent| self.want != real && now < sent + PATIENCE)
+        self.sent.is_none_or(|sent| {
+            let late = self.busy && now < sent + SETTLED;
+            (late || self.want != real) && now < sent + PATIENCE
+        })
     }
 
     /// True once, when it is time to send it.
@@ -328,6 +332,28 @@ mod tests {
             hex(&comfort.due(at(800))),
             ["120 04A208FFFFFFFF2FFFFFFF 04A208FFFFFFFFFFFFFFFF"]
         );
+    }
+
+    #[test]
+    fn a_late_answer_to_the_first_tap_does_not_undo_the_last_one() {
+        let mut comfort = comfort();
+        comfort.tap(WARMER, at(0));
+        assert_eq!(comfort.due(at(300)).len(), 1);
+        comfort.tap(COOLER, at(400));
+        assert_eq!(comfort.due(at(700)).len(), 1);
+        // The answer to the first
+        comfort.hear(DRIVER, seat(6));
+        assert_eq!(comfort.due(at(740)), []);
+        assert!(comfort.line().contains("driver=0/"));
+        comfort.tap(WARMER, at(750));
+        assert_eq!(
+            hex(&comfort.due(at(1050))),
+            ["120 04A208FFFFFFFF6FFFFFFF 04A208FFFFFFFFFFFFFFFF"]
+        );
+        // From then on the car has the last word again
+        comfort.hear(DRIVER, seat(2));
+        assert_eq!(comfort.due(at(4050)), []);
+        assert!(comfort.line().contains("driver=0/"));
     }
 
     #[test]
