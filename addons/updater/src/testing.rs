@@ -1,11 +1,20 @@
 //! Helpers for tests.
 
-use std::io::{Cursor, Write};
+use std::collections::HashMap;
+use std::io::{Cursor, Read, Write};
+use std::net::TcpListener;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
 
 use ring::rand::SystemRandom;
 use ring::signature::{Ed25519KeyPair, KeyPair};
+use rustls::{ServerConfig, ServerConnection, StreamOwned};
+use serde_json::{Value, json};
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
+
+use crate::web::{Stop, Trouble, Web};
 
 /// Signs as the release job does.
 pub struct Signer(Ed25519KeyPair);
@@ -47,4 +56,317 @@ pub fn zip_of(entries: &[Entry]) -> Vec<u8> {
         }
     }
     zip.finish().expect("a zip").into_inner()
+}
+
+/// A release as it is published: the zip, and the signed file about it.
+pub struct Release {
+    pub zip: Vec<u8>,
+    pub json: Vec<u8>,
+    pub signature: Vec<u8>,
+}
+
+pub fn release(version: &str, signer: &Signer) -> Release {
+    release_with(
+        version,
+        signer,
+        &[Entry::File("payload.sh", b"#!/bin/sh\n")],
+    )
+}
+
+pub fn release_with(version: &str, signer: &Signer, entries: &[Entry]) -> Release {
+    let zip = zip_of(entries);
+    let sum = ring::digest::digest(&ring::digest::SHA256, &zip);
+    let hex = sum
+        .as_ref()
+        .iter()
+        .fold(String::new(), |hex, byte| hex + &format!("{byte:02x}"));
+    let json = json!({
+        "format": 1,
+        "version": version,
+        "zip": format!("{version}-USB-Install.zip"),
+        "size": zip.len(),
+        "sha256": hex,
+        "ioniq_tools": "v2.8.66",
+        "addiocable": "car-v1.2.104-1",
+        "notes": format!("What is new in {version}"),
+    })
+    .to_string()
+    .into_bytes();
+    Release {
+        signature: signer.sign(&json),
+        zip,
+        json,
+    }
+}
+
+/// GitHub, as far as we use it.
+#[derive(Default)]
+pub struct FakeGithub {
+    releases: Vec<Value>,
+    files: HashMap<String, Vec<u8>>,
+    page: Option<Vec<u8>>,
+    asked: AtomicUsize,
+    fails: Option<(usize, Trouble)>,
+}
+
+impl FakeGithub {
+    pub fn publish(&mut self, release: &Release) {
+        let json: Value = serde_json::from_slice(&release.json).expect("its signed file");
+        self.publish_as(json["version"].as_str().expect("a version"), release);
+    }
+
+    pub fn publish_as(&mut self, tag: &str, release: &Release) {
+        let assets = [
+            ("USB-Install.zip", &release.zip),
+            ("update.json", &release.json),
+            ("update.json.sig", &release.signature),
+        ]
+        .map(|(ending, content)| {
+            let name = format!("{tag}-{ending}");
+            let url = format!("https://github.com/{name}");
+            self.files.insert(url.clone(), content.clone());
+            json!({"name": name, "browser_download_url": url})
+        });
+        self.releases
+            .push(json!({"tag_name": tag, "draft": false, "prerelease": false, "assets": assets}));
+    }
+
+    /// Changes the release that was published last.
+    pub fn change(&mut self, change: fn(&mut Value)) {
+        change(self.releases.last_mut().expect("a release"));
+    }
+
+    /// Answers the question for the releases with this.
+    pub fn say(&mut self, page: &[u8]) {
+        self.page = Some(page.to_vec());
+    }
+
+    /// The request with this number, from 0, goes wrong.
+    pub fn fail_at(&mut self, number: usize, trouble: Trouble) {
+        self.fails = Some((number, trouble));
+    }
+}
+
+impl Web for FakeGithub {
+    fn get(&self, url: &str, limit: u64, stop: &Stop, to: &mut dyn Write) -> Result<(), Trouble> {
+        assert!(!stop.is_set(), "nothing is fetched after a stop");
+        let number = self.asked.fetch_add(1, Ordering::Relaxed);
+        if let Some((_, trouble)) = self.fails.filter(|(fails, _)| *fails == number) {
+            return Err(trouble);
+        }
+        let releases = self
+            .page
+            .clone()
+            .unwrap_or_else(|| json!(self.releases).to_string().into_bytes());
+        let content = self.files.get(url).unwrap_or(&releases);
+        if content.len() as u64 > limit {
+            return Err(Trouble::Odd);
+        }
+        to.write_all(content).or(Err(Trouble::Storage))
+    }
+}
+
+/// An answer of a [`Site`].
+pub struct Served {
+    status: u16,
+    body: Vec<u8>,
+    announced: usize,
+    to: Option<&'static str>,
+    waits: bool,
+}
+
+impl Served {
+    pub fn status(status: u16, body: &[u8]) -> Self {
+        Self {
+            status,
+            body: body.to_vec(),
+            announced: body.len(),
+            to: None,
+            waits: false,
+        }
+    }
+
+    pub fn ok(body: &[u8]) -> Self {
+        Self::status(200, body)
+    }
+
+    pub fn to(path: &'static str) -> Self {
+        Self {
+            to: Some(path),
+            ..Self::status(302, b"")
+        }
+    }
+
+    pub fn announcing(self, length: usize) -> Self {
+        Self {
+            announced: length,
+            ..self
+        }
+    }
+
+    pub fn then_waiting(self) -> Self {
+        Self {
+            waits: true,
+            ..self
+        }
+    }
+}
+
+/// How the certificate of a [`Site`] fits today.
+#[derive(Clone, Copy, Debug)]
+pub enum Tls {
+    Good,
+    Expired,
+    NotYetValid,
+}
+
+#[derive(Clone, Debug)]
+pub struct Request {
+    pub path: String,
+    pub headers: Vec<String>,
+}
+
+/// A real web server on this computer.
+pub struct Site {
+    port: u16,
+    authority: Vec<u8>,
+    requests: Arc<Mutex<Vec<Request>>>,
+}
+
+impl Site {
+    pub fn plain(answer: impl Fn(&str) -> Served + Send + Sync + 'static) -> Self {
+        Self::start(Vec::new(), None, answer)
+    }
+
+    pub fn secure(tls: Tls, answer: impl Fn(&str) -> Served + Send + Sync + 'static) -> Self {
+        let years = match tls {
+            Tls::Good => (2020, 2090),
+            Tls::Expired => (2020, 2021),
+            Tls::NotYetValid => (2089, 2090),
+        };
+        let mut params =
+            rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()]).expect("a name");
+        params.not_before = rcgen::date_time_ymd(years.0, 1, 1);
+        params.not_after = rcgen::date_time_ymd(years.1, 1, 1);
+        let key = rcgen::KeyPair::generate().expect("a key");
+        let certificate = params
+            .self_signed(&key)
+            .expect("a certificate")
+            .der()
+            .clone();
+        #[expect(
+            deprecated,
+            reason = "without post-quantum algorithms is good enough for a test"
+        )]
+        let config =
+            ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_safe_default_protocol_versions()
+                .expect("versions of TLS")
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![certificate.clone()],
+                    key.serialize_der().try_into().expect("its key"),
+                )
+                .expect("a server");
+        Self::start(certificate.to_vec(), Some(Arc::new(config)), answer)
+    }
+
+    fn start(
+        authority: Vec<u8>,
+        tls: Option<Arc<ServerConfig>>,
+        answer: impl Fn(&str) -> Served + Send + Sync + 'static,
+    ) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+        let port = listener.local_addr().expect("its address").port();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&requests);
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                if let Some(config) = &tls {
+                    let server = ServerConnection::new(Arc::clone(config)).expect("a connection");
+                    serve(
+                        Box::new(StreamOwned::new(server, stream)),
+                        port,
+                        &seen,
+                        &answer,
+                    );
+                } else {
+                    serve(Box::new(stream), port, &seen, &answer);
+                }
+            }
+        });
+        Self {
+            port,
+            authority,
+            requests,
+        }
+    }
+
+    pub fn url(&self, path: &str) -> String {
+        let scheme = if self.authority.is_empty() {
+            "http"
+        } else {
+            "https"
+        };
+        format!("{scheme}://127.0.0.1:{}{path}", self.port)
+    }
+
+    pub fn authority(&self) -> Vec<u8> {
+        self.authority.clone()
+    }
+
+    pub fn requests(&self) -> Vec<Request> {
+        self.requests.lock().expect("the requests").clone()
+    }
+}
+
+/// An address where nobody listens.
+pub fn closed_port() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+    format!("http://{}/", listener.local_addr().expect("its address"))
+}
+
+trait Line: Read + Write {}
+
+impl<T: Read + Write> Line for T {}
+
+fn serve(
+    mut stream: Box<dyn Line>,
+    port: u16,
+    seen: &Mutex<Vec<Request>>,
+    answer: &dyn Fn(&str) -> Served,
+) {
+    let mut head = Vec::new();
+    let mut byte = [0];
+    while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|length| length == 1) {
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8_lossy(&head).into_owned();
+    let mut lines = head.lines().filter(|line| !line.is_empty());
+    let path = lines
+        .next()
+        .and_then(|line| line.split(' ').nth(1))
+        .unwrap_or_default()
+        .to_owned();
+    let served = answer(&path);
+    let headers = lines.map(str::to_lowercase).collect();
+    seen.lock()
+        .expect("the requests")
+        .push(Request { path, headers });
+    let to = served.to.map_or(String::new(), |to| {
+        format!("location: http://127.0.0.1:{port}{to}\r\n")
+    });
+    let head = format!(
+        "HTTP/1.1 {} X\r\ncontent-length: {}\r\nconnection: close\r\n{to}\r\n",
+        served.status, served.announced
+    );
+    // The other side may have gone: that is part of some tests
+    stream
+        .write_all(&[head.as_bytes(), &served.body].concat())
+        .and_then(|()| stream.flush())
+        .unwrap_or_default();
+    if served.waits {
+        // Stays open, and nothing more comes
+        std::mem::forget(stream);
+    }
 }
