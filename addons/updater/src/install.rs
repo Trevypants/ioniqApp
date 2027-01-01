@@ -8,11 +8,13 @@ use std::time::Duration;
 
 use crate::car::Car;
 use crate::package::{self, Problem};
-use crate::store::{Place, State, Store, room_needed};
+use crate::store::{Place, Store, room_needed};
 use crate::version::Version;
 
 /// The name of the copy that installs. The add-on itself is replaced meanwhile.
 const COPY: &str = "updater-install";
+/// Left next to the unpacked package by an installer that gave up. The versions alone do not always show that.
+const FAILED: &str = "failed";
 
 /// Why an installation did not start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,9 +86,18 @@ impl Installer {
         if self.is_running() {
             return Err(Refused::Running);
         }
+        // Unpacking takes a while, and the car can be driven off meanwhile
+        let still_parked = || {
+            if car.parked() == Some(true) {
+                Ok(())
+            } else {
+                Err(Refused::NotParked)
+            }
+        };
         let copy = self.run.join(COPY);
         has_room(store.unpacked_size(place), store.room())
             .and_then(|()| store.unpack(place).map_err(Refused::from))
+            .and_then(|work| still_parked().map(|()| work))
             .and_then(|work| {
                 // A program that runs cannot be written over, but it can be removed
                 fs::remove_file(&copy).unwrap_or_default();
@@ -100,7 +111,13 @@ impl Installer {
                 });
                 started.map(|_| ()).or(Err(Refused::Storage))
             })
-            .inspect_err(|_| remember(store, None))
+            .inspect_err(|refused| {
+                remember(store, None);
+                package::clear(&store.work()).unwrap_or_default();
+                if *refused == Refused::Damaged {
+                    store.forget(place);
+                }
+            })
     }
 
     /// Does any process install a package now?
@@ -136,6 +153,8 @@ impl Installer {
             });
         if ended.is_ok_and(|status| status.success()) {
             thread::sleep(self.patience);
+        } else {
+            File::create(work.join(FAILED)).ok();
         }
         Command::new("/bin/sh")
             .arg(&self.start)
@@ -155,11 +174,10 @@ fn has_room(unpacked: Result<u64, Problem>, free: u64) -> Result<(), Refused> {
 
 /// What cannot be written down is not known after the restart. That is no reason to stop.
 fn remember(store: &Store, wanted: Option<Version>) {
-    let state = State {
-        wanted: wanted.map(|version| version.to_string()),
-        ..store.state()
-    };
-    store.save(&state).unwrap_or_default();
+    let wanted = wanted.map(|version| version.to_string());
+    store
+        .change(&|state| state.wanted.clone_from(&wanted))
+        .unwrap_or_default();
 }
 
 /// Compares what is in the car with what was wanted. Tells it once, and puts the packages in order.
@@ -171,13 +189,18 @@ pub fn how_it_ended(car: &dyn Car, store: &Store) -> Option<Ended> {
         .filter_map(|place| store.kept(place).map(|manifest| (place, manifest)))
         .find(|(_, manifest)| manifest.version.to_string() == wanted)?;
     let installed = car.installed();
-    let first = installed.version == Some(manifest.version)
+    let first = !store.work().join(FAILED).exists()
+        && installed.version == Some(manifest.version)
         && installed.ioniq_tools == manifest.ioniq_tools;
     let how = match (first, installed.addiocable == manifest.addiocable) {
         (true, true) => How::Complete,
         (true, false) => How::WithoutAddioCable,
         (false, _) => How::NotInstalled,
     };
+    let unfinished = (how != How::Complete).then_some(wanted);
+    store
+        .change(&|state| state.unfinished.clone_from(&unfinished))
+        .unwrap_or_default();
     if how == How::Complete {
         // If that fails there is no way back, and the new version works all the same
         store.installed(place).unwrap_or_default();
@@ -335,6 +358,21 @@ mod tests {
         fs::write(zip, b"something else").expect("written");
         assert_eq!(setup.begin(Place::Ready), Err(Refused::Damaged));
         assert_eq!(setup.wanted(), None);
+        assert!(
+            setup.store.kept(Place::Ready).is_none(),
+            "it is fetched again"
+        );
+    }
+
+    #[test]
+    fn nothing_starts_when_the_car_drives_off_while_unpacking() {
+        let setup = Setup::new();
+        setup.publish(Place::Ready, "aio-v1.3.0");
+        *setup.car.parked_for.lock().expect("a number") = 1;
+        assert_eq!(setup.begin(Place::Ready), Err(Refused::NotParked));
+        assert_eq!(setup.wanted(), None);
+        assert!(!setup.store.work().exists());
+        assert!(setup.store.kept(Place::Ready).is_some());
     }
 
     #[test]
@@ -422,10 +460,7 @@ mod tests {
         };
         setup
             .store
-            .save(&State {
-                wanted: Some("aio-v1.3.0".into()),
-                ..State::default()
-            })
+            .change(&|state| state.wanted = Some("aio-v1.3.0".into()))
             .expect("saved");
         let ended = how_it_ended(&setup.car, &setup.store);
         assert_eq!(setup.wanted(), None, "it is told once");
@@ -458,6 +493,29 @@ mod tests {
             let moved = setup.store.kept(Place::Current).is_some();
             assert_eq!(moved, how == How::Complete, "{how:?}");
         }
+    }
+
+    #[test]
+    fn an_installer_that_gave_up_is_believed() {
+        let setup = Setup::new();
+        setup.publish(Place::Ready, "aio-v1.3.0");
+        fs::create_dir(setup.store.work()).expect("made");
+        setup.script("updates/work/payload.sh", "exit 1");
+        setup.installer.install(&setup.store.work());
+        let ended = after(&setup, "aio-v1.3.0", "v2.8.66", "car-v1.2.104-1").expect("an end");
+        assert_eq!(ended.how, How::NotInstalled);
+        assert!(!setup.store.work().exists());
+    }
+
+    #[test]
+    fn what_did_not_end_well_is_remembered_until_it_does() {
+        let setup = Setup::new();
+        setup.publish(Place::Ready, "aio-v1.3.0");
+        after(&setup, "aio-v1.3.0", "v2.8.66", "car-v1").expect("an end");
+        let unfinished = || setup.store.state().unfinished;
+        assert_eq!(unfinished().as_deref(), Some("aio-v1.3.0"));
+        after(&setup, "aio-v1.3.0", "v2.8.66", "car-v1.2.104-1").expect("an end");
+        assert_eq!(unfinished(), None);
     }
 
     #[test]

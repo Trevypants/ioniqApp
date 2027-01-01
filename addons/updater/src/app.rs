@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::car::Car;
 use crate::install::{How, Installer, how_it_ended};
-use crate::look::{Drive, is_time, look, unless_started};
+use crate::look::{Drive, is_time, look, repay_hotspot, unless_started};
 use crate::manifest::Manifest;
 use crate::store::{Place, State, Store};
 use crate::text;
@@ -79,19 +79,18 @@ impl App {
         now.good = good;
     }
 
-    /// Changes the facts that are kept. What cannot be kept is asked or told again, which does no harm.
-    fn keep(&self, change: impl FnOnce(&mut State)) {
-        let mut state = self.store.state();
-        change(&mut state);
-        self.store.save(&state).unwrap_or_default();
+    /// Changes the facts that are kept. What cannot be written down is asked or told again after a restart.
+    fn keep(&self, change: &dyn Fn(&mut State)) {
+        self.store.change(change).unwrap_or_default();
     }
 
-    /// The package that can be installed, if it is newer than what is in the car.
+    /// The package that can be installed: if it is newer than what is in the car, or if only a part of it is in there.
     fn offer(&self) -> Option<Manifest> {
         let installed = self.car.installed().version;
-        self.store
-            .kept(Place::Ready)
-            .filter(|ready| Some(ready.version) > installed)
+        let unfinished = self.store.state().unfinished;
+        self.store.kept(Place::Ready).filter(|ready| {
+            Some(ready.version) > installed || Some(ready.version.to_string()) == unfinished
+        })
     }
 
     /// Everything that the page shows.
@@ -130,7 +129,7 @@ impl App {
 
     /// Switches looking by itself on or off.
     pub fn set_auto(&self, on: bool) {
-        self.keep(|state| state.auto = on);
+        self.keep(&|state| state.auto = on);
     }
 
     /// Stops looking.
@@ -150,6 +149,10 @@ impl App {
             now.note.clear();
             now.stop = stop.clone();
         }
+        if !asked {
+            let now = (self.clock)();
+            self.keep(&|state| state.attempted = Some(now));
+        }
         let mut result = Err(Trouble::Stopped);
         let mut work = || result = look(&*self.car, &*self.web, &self.store, &stop, (self.clock)());
         if asked {
@@ -159,7 +162,8 @@ impl App {
         }
         eprintln!("looked: {result:?}");
         match result {
-            Ok(found) if asked => {
+            Ok(_) if asked => {
+                let found = self.offer().map(|offer| offer.version);
                 self.told(found);
                 self.end(text::found(found), true);
             }
@@ -169,7 +173,7 @@ impl App {
     }
 
     fn told(&self, version: Option<Version>) {
-        self.keep(|state| state.told = version.map(|version| version.to_string()));
+        self.keep(&|state| state.told = version.map(|version| version.to_string()));
     }
 
     /// Starts the installation of the package at `place`.
@@ -192,11 +196,14 @@ impl App {
 
     /// Does what happens by itself. Called every few seconds.
     pub fn tick(&self) {
+        let ignition = self.car.ignition();
         if self.store.state().wanted.is_some() {
-            self.follow_installation();
+            self.follow_installation(ignition);
             return;
         }
-        let ignition = self.car.ignition();
+        if self.now().doing == Doing::Idle {
+            repay_hotspot(&*self.car);
+        }
         if ignition == Some(true) {
             self.tell();
         }
@@ -210,15 +217,23 @@ impl App {
     }
 
     /// The installation may have been started by this program before the restart, or by the one that it replaced.
-    fn follow_installation(&self) {
+    fn follow_installation(&self, ignition: Option<bool>) {
+        // A tap holds this until its installer runs
+        let mut now = self.now();
         if self.installer.is_running() {
-            self.now().doing = Doing::Installing;
+            now.doing = Doing::Installing;
+            return;
+        }
+        // Until the car answers that, it cannot show a message either, and the driver would never hear how it ended
+        if ignition.is_none() {
             return;
         }
         let ended = how_it_ended(&*self.car, &self.store);
         eprintln!("installed: {ended:?}");
-        let good = ended.is_none_or(|ended| ended.how == How::Complete);
-        self.end(ended.map_or_default(text::ended), good);
+        now.doing = Doing::Idle;
+        now.note = ended.map_or_default(text::ended);
+        now.good = ended.is_none_or(|ended| ended.how == How::Complete);
+        drop(now);
         if let Some(ended) = ended {
             self.car.message(&text::ended(ended));
         }
@@ -240,6 +255,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::car::Installed;
     use crate::install::Refused;
     use crate::testing::{FakeCar, NOW, Running, Setup, release};
     use std::fs;
@@ -455,10 +471,7 @@ mod tests {
         let setup = Setup::new(&[]);
         setup
             .store()
-            .save(&State {
-                wanted: Some("aio-v1.3.0".into()),
-                ..State::default()
-            })
+            .change(&|state| state.wanted = Some("aio-v1.3.0".into()))
             .expect("saved");
         let app = setup.app();
         app.tick();
@@ -467,15 +480,97 @@ mod tests {
     }
 
     #[test]
+    fn an_installation_that_was_cut_off_can_be_repeated() {
+        let setup = Setup::new(&["aio-v1.2.0", "aio-v1.3.0"]);
+        setup.keep(Place::Ready, &release("aio-v1.3.0", &setup.signer));
+        setup.keep(Place::Current, &release("aio-v1.2.0", &setup.signer));
+        *setup.car.installed.lock().expect("the versions") = Installed {
+            version: Version::parse("aio-v1.3.0"),
+            ioniq_tools: "v2.8.66".into(),
+            addiocable: "car-v1".into(),
+        };
+        let store = setup.store();
+        store
+            .change(&|state| state.wanted = Some("aio-v1.3.0".into()))
+            .expect("saved");
+        let app = setup.app();
+        app.tick();
+        assert_eq!(app.view()["good"], false);
+        assert_eq!(app.view()["ready"]["version"], "1.3.0");
+        app.look(true);
+        assert_eq!(app.view()["note"], "Version 1.3.0 is ready to install.");
+        let current = app.store.kept(Place::Current).expect("the way back");
+        assert_eq!(current.version.to_string(), "aio-v1.2.0");
+    }
+
+    #[test]
+    fn how_it_ended_waits_until_the_car_can_show_it() {
+        let setup = Setup::new(&[]);
+        setup.keep(Place::Ready, &release("aio-v1.3.0", &setup.signer));
+        *setup.car.ignition.lock().expect("the ignition") = None;
+        setup
+            .store()
+            .change(&|state| state.wanted = Some("aio-v1.3.0".into()))
+            .expect("saved");
+        let app = setup.app();
+        app.tick();
+        assert_eq!(did(&app), Vec::<String>::new());
+        ignition(&app, true);
+        app.tick();
+        assert_eq!(did(&app).len(), 1);
+    }
+
+    #[test]
+    fn a_full_disk_does_not_repeat_the_message() {
+        let setup = Setup::new(&[]);
+        setup.keep(Place::Ready, &release("aio-v1.3.0", &setup.signer));
+        *setup.car.ignition.lock().expect("the ignition") = Some(true);
+        let app = setup.app();
+        fs::create_dir(app.folder.path().join("updates/state.json.new")).expect("in the way");
+        app.tick();
+        app.tick();
+        assert_eq!(did(&app).len(), 1);
+    }
+
+    #[test]
+    fn a_look_that_failed_is_not_repeated_at_the_next_stop() {
+        let setup = Setup {
+            car: FakeCar {
+                in_range: "Nowhere",
+                ..FakeCar::with("aio-v1.2.0")
+            },
+            ..Setup::new(&[])
+        };
+        let app = setup.app();
+        for _ in 0..3 {
+            ignition(&app, true);
+            app.tick();
+            ignition(&app, false);
+            app.tick();
+        }
+        assert_eq!(did(&app), ["join Work", "join Home", "hotspot"]);
+    }
+
+    #[test]
+    fn a_hotspot_that_an_earlier_run_left_off_comes_back() {
+        let app = Setup::new(&[]).app();
+        app.car.set_owed(3);
+        app.tick();
+        app.tick();
+        assert_eq!(did(&app), ["hotspot"]);
+        app.car.set_owed(3);
+        app.now().doing = Doing::Looking;
+        app.tick();
+        assert_eq!(did(&app), ["hotspot"], "the one that looks does it");
+    }
+
+    #[test]
     fn a_program_that_starts_during_an_installation_waits_for_its_end() {
         let setup = Setup::new(&[]);
         setup.keep(Place::Ready, &release("aio-v1.2.0", &setup.signer));
         setup
             .store()
-            .save(&State {
-                wanted: Some("aio-v1.2.0".into()),
-                ..State::default()
-            })
+            .change(&|state| state.wanted = Some("aio-v1.2.0".into()))
             .expect("saved");
         let process = setup.folder.path().join("proc/9");
         fs::create_dir(&process).expect("made");

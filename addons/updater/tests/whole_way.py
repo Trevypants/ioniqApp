@@ -108,6 +108,11 @@ def main(cargo: str) -> None:
     (TOOLS / "bin/version.txt").write_text("v2\n")
     (TOOLS / "bin/ioniq-popup.sh").write_text(f'echo "$2" >> {POPUPS}\n')
     BRIDGE.write_text("ADDIO_VERSION=car-v1   # old\n")
+    # The car's own message bus says that it is switched on. The result waits for that: a message needs the same bus
+    Path("/tmp/session_appmgr.env").write_text("DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/bus\n")
+    bus = Path("/usr/bin/dbus-send")
+    bus.write_text("#!/bin/sh\necho 'method return'\necho '   int32 1'\n")
+    bus.chmod(0o755)
     package(program, "aio-v1.2.0", ADDON)
     release("aio-v1.3.0", key, program, UPDATES / "ready")
 
@@ -124,8 +129,10 @@ def main(cargo: str) -> None:
     # What a tap does in a parked car
     with zipfile.ZipFile(UPDATES / "ready/package.zip") as archive:
         archive.extractall(UPDATES / "work")
+    subprocess.run([*RUN, "stop"], check=True)
     (UPDATES / "state.json").write_text(json.dumps({"auto": True, "wanted": "aio-v1.3.0"}))
     shutil.copy(program, "/run/updater-install")
+    subprocess.run([*RUN, "start"], check=True)
     first = Path("/run/updater.pid").read_text()
     installer = subprocess.Popen(["/run/updater-install", "install", str(UPDATES / "work")])
 

@@ -74,6 +74,7 @@ impl Layout {
             ioniq_tools: self.ioniq_tools(),
             addiocable: self.root.join("rw_data/om/iap2"),
             own: self.own(),
+            run: self.root.join("run"),
         })
     }
 }

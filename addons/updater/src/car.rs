@@ -35,6 +35,10 @@ pub trait Car: Send + Sync {
     fn join(&self, network: &str) -> bool;
     fn leave(&self);
     fn hotspot_back(&self);
+    /// How many more times to try to bring the hotspot back. Outlives this program, but not a restart of the computer,
+    /// which brings it back by itself.
+    fn owed(&self) -> u8;
+    fn set_owed(&self, tries: u8);
     /// Shows the driver a message.
     fn message(&self, text: &str);
     fn installed(&self) -> Installed;

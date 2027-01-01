@@ -26,6 +26,8 @@ pub struct Places {
     pub addiocable: PathBuf,
     /// The folder of this add-on.
     pub own: PathBuf,
+    /// A folder that is empty after a restart.
+    pub run: PathBuf,
 }
 
 /// The car itself.
@@ -63,6 +65,10 @@ impl RealCar {
         let output = child.wait_with_output().ok();
         let output = output.filter(|output| output.status.success())?;
         String::from_utf8(output.stdout).ok()
+    }
+
+    fn owed_file(&self) -> PathBuf {
+        self.places.run.join("updater-hotspot")
     }
 
     fn session_bus(&self) -> String {
@@ -124,6 +130,10 @@ impl Car for RealCar {
 
     fn phone_connected(&self) -> bool {
         let status = self.status().unwrap_or_default();
+        // On a network, the router would look like a guest
+        if status["carplay"]["ap_active"] == false {
+            return false;
+        }
         let radio = status["wifi"]["iface"].as_str().unwrap_or("wlan0");
         let limit = Duration::from_secs(3);
         // The driver of the built-in radio only answers the first question, other radios only the second
@@ -181,7 +191,23 @@ impl Car for RealCar {
     }
 
     fn hotspot_back(&self) {
+        // This also switches on that the hotspot starts with the car. That is the driver's choice
+        let status = self.status().unwrap_or_default();
         self.ask("POST", "/api/carplay/live-on", "", 45);
+        if status["carplay"]["autostart"] == false {
+            self.ask("POST", "/api/carplay/autostart-off", "", 15);
+        }
+    }
+
+    fn owed(&self) -> u8 {
+        fs::read_to_string(self.owed_file())
+            .ok()
+            .and_then(|tries| tries.parse().ok())
+            .unwrap_or(0)
+    }
+
+    fn set_owed(&self, tries: u8) {
+        fs::write(self.owed_file(), tries.to_string()).unwrap_or_default();
     }
 
     fn message(&self, text: &str) {
@@ -248,6 +274,7 @@ mod tests {
                 ioniq_tools: at("ioniqapp"),
                 addiocable: at("iap2"),
                 own: at("own"),
+                run: at("run"),
             };
             at("ioniqapp/bin");
             Self {
@@ -381,7 +408,7 @@ mod tests {
 
     #[test]
     fn a_phone_is_connected_when_the_hotspot_has_a_guest() {
-        let site = status(r#"{"wifi":{"iface":"wlan0"}}"#);
+        let site = status(r#"{"carplay":{"ap_active":true},"wifi":{"iface":"wlan0"}}"#);
         let setup = Setup::with_port(site.port());
         setup.program("wl", "echo 'assoclist AA:BB:CC:DD:EE:01'");
         assert!(setup.car.phone_connected());
@@ -392,13 +419,21 @@ mod tests {
 
     #[test]
     fn another_radio_is_asked_in_another_way() {
-        let site = status(r#"{"wifi":{"iface":"wlan1"}}"#);
+        let site = status(r#"{"carplay":{"ap_active":true},"wifi":{"iface":"wlan1"}}"#);
         let setup = Setup::with_port(site.port());
         setup.program("wl", "exit 1");
         setup.program("iw", "echo 'Station aa:bb:cc:dd:ee:01 (on wlan1)'");
         assert!(setup.car.phone_connected());
         assert_eq!(setup.read("iw.log"), "\ndev\nwlan1\nstation\ndump\n");
         setup.program("iw", "");
+        assert!(!setup.car.phone_connected());
+    }
+
+    #[test]
+    fn the_router_of_a_network_is_no_phone() {
+        let site = status(r#"{"carplay":{"ap_active":false},"wifi":{"iface":"wlan1"}}"#);
+        let setup = Setup::with_port(site.port());
+        setup.program("iw", "echo 'Station aa:bb:cc:dd:ee:01 (on wlan1)'");
         assert!(!setup.car.phone_connected());
     }
 
@@ -450,24 +485,43 @@ mod tests {
         assert!(!Setup::new().car.join("Home"));
     }
 
+    fn asked(site: &Site) -> Vec<String> {
+        let all = site.requests().into_iter();
+        all.map(|one| format!("{} {}", one.method, one.path))
+            .collect()
+    }
+
     #[test]
-    fn leaves_the_network_and_brings_the_hotspot_back() {
+    fn leaves_the_network() {
         let site = status("{}");
-        let setup = Setup::with_port(site.port());
-        setup.car.leave();
-        setup.car.hotspot_back();
-        let seen: Vec<(String, String)> = site
-            .requests()
-            .into_iter()
-            .map(|one| (one.method, one.path))
-            .collect();
-        assert_eq!(
-            seen,
-            [
-                ("POST".to_owned(), "/api/wifi/disconnect".to_owned()),
-                ("POST".to_owned(), "/api/carplay/live-on".to_owned()),
-            ]
+        Setup::with_port(site.port()).car.leave();
+        assert_eq!(asked(&site), ["POST /api/wifi/disconnect"]);
+    }
+
+    #[test]
+    fn brings_the_hotspot_back_and_leaves_its_setting_alone() {
+        let (state, on, off) = (
+            "GET /api/status",
+            "POST /api/carplay/live-on",
+            "POST /api/carplay/autostart-off",
         );
+        for (answer, wanted) in [
+            (r#"{"carplay":{"autostart":true}}"#, vec![state, on]),
+            (r#"{"carplay":{"autostart":false}}"#, vec![state, on, off]),
+        ] {
+            let site = status(answer);
+            Setup::with_port(site.port()).car.hotspot_back();
+            assert_eq!(asked(&site), wanted);
+        }
+    }
+
+    #[test]
+    fn another_run_of_the_program_knows_that_the_hotspot_is_owed() {
+        let setup = Setup::new();
+        assert_eq!(setup.car.owed(), 0);
+        setup.car.set_owed(3);
+        assert_eq!(setup.car.clone().owed(), 3);
+        assert_eq!(setup.read("run/updater-hotspot"), "3");
     }
 
     #[test]

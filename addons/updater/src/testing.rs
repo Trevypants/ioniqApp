@@ -416,6 +416,8 @@ fn serve(
 pub struct FakeCar {
     pub ignition: Mutex<Option<bool>>,
     pub parked: Option<bool>,
+    /// How many times it says that it is parked, before it drives off.
+    pub parked_for: Mutex<u8>,
     pub phone: bool,
     pub radio: Radio,
     pub saved: Vec<&'static str>,
@@ -423,6 +425,12 @@ pub struct FakeCar {
     pub installed: Mutex<Installed>,
     /// Somebody stops the work while it connects.
     pub stopped_while_joining: Option<Stop>,
+    /// How many times the hotspot does not come back.
+    pub hotspot_fails: Mutex<u8>,
+    pub owed_while_joining: Mutex<u8>,
+    pub owed: Mutex<u8>,
+    /// The hotspot ended because of us.
+    pub gone: Mutex<bool>,
     pub did: Mutex<Vec<String>>,
 }
 
@@ -431,6 +439,7 @@ impl FakeCar {
         Self {
             ignition: Mutex::new(Some(false)),
             parked: Some(true),
+            parked_for: Mutex::new(u8::MAX),
             phone: false,
             radio: Radio::Hotspot,
             saved: vec!["Work", "Home"],
@@ -441,6 +450,10 @@ impl FakeCar {
                 addiocable: "car-v1.2.104-1".into(),
             }),
             stopped_while_joining: None,
+            hotspot_fails: Mutex::default(),
+            owed_while_joining: Mutex::default(),
+            owed: Mutex::default(),
+            gone: Mutex::default(),
             did: Mutex::default(),
         }
     }
@@ -460,7 +473,10 @@ impl Car for FakeCar {
     }
 
     fn parked(&self) -> Option<bool> {
-        self.parked
+        let mut left = self.parked_for.lock().expect("a number");
+        let still = *left > 0;
+        *left = left.saturating_sub(1);
+        self.parked.map(|parked| parked && still)
     }
 
     fn phone_connected(&self) -> bool {
@@ -468,7 +484,8 @@ impl Car for FakeCar {
     }
 
     fn radio(&self) -> Radio {
-        self.radio
+        let gone = *self.gone.lock().expect("the hotspot");
+        if gone { Radio::Off } else { self.radio }
     }
 
     fn saved_networks(&self) -> Vec<String> {
@@ -477,6 +494,8 @@ impl Car for FakeCar {
 
     fn join(&self, network: &str) -> bool {
         self.note(format!("join {network}"));
+        *self.gone.lock().expect("the hotspot") = true;
+        *self.owed_while_joining.lock().expect("a number") = self.owed();
         self.stopped_while_joining.iter().for_each(Stop::set);
         network == self.in_range
     }
@@ -487,6 +506,17 @@ impl Car for FakeCar {
 
     fn hotspot_back(&self) {
         self.note("hotspot".into());
+        let mut fails = self.hotspot_fails.lock().expect("a number");
+        *self.gone.lock().expect("the hotspot") = *fails > 0;
+        *fails = fails.saturating_sub(1);
+    }
+
+    fn owed(&self) -> u8 {
+        *self.owed.lock().expect("a number")
+    }
+
+    fn set_owed(&self, tries: u8) {
+        *self.owed.lock().expect("a number") = tries;
     }
 
     fn message(&self, text: &str) {

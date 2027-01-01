@@ -38,7 +38,9 @@ The car has one Wi-Fi radio. It is either the hotspot for wireless CarPlay and A
 both. Looking during the start would keep the phone waiting, on every day that it looks. So:
 
 - It looks after a drive: the car is switched off, no phone is connected, and the screen's computer is still on.
-- At most once a day, and only if a saved network is in range. It fetches and checks the new version right away.
+- Once a day. When that failed, for example because no saved network was in range, again after 3 hours at the earliest:
+  each look takes the hotspot away for a while. It fetches and checks the new version right away. (My call.)
+- The hotspot must come back. That it is owed is written down first, and it is tried again until it is there.
 - The message comes at the next start, from what is already in the car. That needs no network.
 - If the car is switched on meanwhile, it stops at once and the hotspot comes back. What was fetched so far is thrown away.
   A phone cannot connect meanwhile: the hotspot is off.
@@ -67,6 +69,7 @@ The installer stops all add-ons, this one too. So the installation runs as a pro
   and refuses everything else. No copy of the key is kept elsewhere: if it is lost, a stick brings a new one. (My call.)
 - **Parked only.** "Install" needs a clear sign that the car is in P and stands still. No sign counts as driving.
 - **Never installs by itself.** It looks and fetches alone, but without a tap nothing in the car changes.
+- **Parked is asked twice:** before unpacking, and again right before the installer starts.
 - **Interrupted:** nothing in the car changes before the package is complete and checked. If the installation itself is
   cut off, the page offers to run it again. It does not do so alone, so a bad package cannot repeat itself.
 - **A USB stick always works,** also when this add-on does not.

@@ -3,6 +3,7 @@
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
@@ -41,12 +42,16 @@ pub struct State {
     pub auto: bool,
     /// When it last looked with success, in seconds since 1970.
     pub looked: Option<u64>,
+    /// When it last began to look by itself.
+    pub attempted: Option<u64>,
     /// The newest version worked in the car already, says the owner.
     pub tried: bool,
     /// The version that the driver got a message about.
     pub told: Option<String>,
     /// The version that is being installed.
     pub wanted: Option<String>,
+    /// The version whose installation did not end well. The car may hold a part of it.
+    pub unfinished: Option<String>,
 }
 
 impl Default for State {
@@ -54,9 +59,11 @@ impl Default for State {
         Self {
             auto: true,
             looked: None,
+            attempted: None,
             tried: false,
             told: None,
             wanted: None,
+            unfinished: None,
         }
     }
 }
@@ -107,6 +114,8 @@ impl Files {
 pub struct Store {
     base: PathBuf,
     key: [u8; 32],
+    /// Kept here too: a fact that cannot be written down must still hold as long as the program runs.
+    state: Mutex<State>,
 }
 
 impl Store {
@@ -116,7 +125,12 @@ impl Store {
     ///
     /// When the folder cannot be used.
     pub fn open(base: PathBuf, key: [u8; 32]) -> Result<Self, Problem> {
-        let store = Self { base, key };
+        let state = fs::read(base.join("state.json"))
+            .ok()
+            .and_then(|json| serde_json::from_slice(&json).ok())
+            .unwrap_or_default();
+        let state = Mutex::new(state);
+        let store = Self { base, key, state };
         fs::create_dir_all(&store.base)
             .or(Err(Problem::Storage))
             .and_then(|()| package::clear(&store.base.join("incoming")))
@@ -225,6 +239,11 @@ impl Store {
             .and_then(|()| replace(&new, &current))
     }
 
+    /// Removes the package at `place`, so that it is fetched again.
+    pub fn forget(&self, place: Place) {
+        package::clear(&self.files(place).0).unwrap_or_default();
+    }
+
     /// Where packages are unpacked.
     #[must_use]
     pub fn work(&self) -> PathBuf {
@@ -233,20 +252,24 @@ impl Store {
 
     #[must_use]
     pub fn state(&self) -> State {
-        fs::read(self.base.join("state.json"))
-            .ok()
-            .and_then(|json| serde_json::from_slice(&json).ok())
-            .unwrap_or_default()
+        self.facts().clone()
     }
 
-    /// Writes the facts down, all or nothing.
+    fn facts(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Changes the facts, and writes them down, all or nothing. Until the program ends they hold in any case.
     ///
     /// # Errors
     ///
     /// When they cannot be stored.
-    pub fn save(&self, state: &State) -> Result<(), Problem> {
+    pub fn change(&self, change: &dyn Fn(&mut State)) -> Result<(), Problem> {
+        // Held until they are written, so that nobody writes older ones over them
+        let mut state = self.facts();
+        change(&mut state);
         let new = self.base.join("state.json.new");
-        serde_json::to_vec(state)
+        serde_json::to_vec(&*state)
             .map_err(Into::into)
             .and_then(|json| {
                 File::create(&new)
@@ -442,23 +465,25 @@ mod tests {
         let state = State {
             auto: false,
             looked: Some(1_800_000_000),
+            attempted: Some(1_800_000_001),
             tried: true,
+            unfinished: Some("aio-v1.2.0".into()),
             told: Some("aio-v1.3.0".into()),
             wanted: Some("aio-v1.3.0".into()),
         };
-        assert_eq!(car.store().save(&state), Ok(()));
+        assert_eq!(car.store().change(&|kept| *kept = state.clone()), Ok(()));
         assert_eq!(car.store().state(), state);
     }
 
     #[test]
     fn a_damaged_state_counts_as_a_new_one() {
         let car = Car::new();
-        let store = car.store();
+        car.store();
         fs::write(car.base().join("state.json"), b"{\"auto\":fal").expect("written");
-        assert_eq!(store.state(), State::default());
+        assert_eq!(car.store().state(), State::default());
         fs::write(car.base().join("state.json"), b"{\"auto\":false}").expect("written");
         assert!(
-            !store.state().auto,
+            !car.store().state().auto,
             "a file of an older version is still read"
         );
     }
@@ -475,13 +500,25 @@ mod tests {
     }
 
     #[test]
+    fn a_forgotten_package_is_gone() {
+        let car = Car::new();
+        let store = car.store();
+        put(&store, &release("aio-v1.3.0", &car.signer));
+        assert_eq!(store.keep(Place::Ready), Ok(()));
+        store.forget(Place::Ready);
+        assert_eq!(version(&store, Place::Ready), None);
+    }
+
+    #[test]
     fn what_an_installer_still_reads_stays() {
         let car = Car::new();
         let state = State {
             wanted: Some("aio-v1.3.0".into()),
             ..State::default()
         };
-        car.store().save(&state).expect("saved");
+        car.store()
+            .change(&|kept| *kept = state.clone())
+            .expect("saved");
         fs::create_dir_all(car.base().join("work")).expect("made");
         car.store();
         assert!(car.base().join("work").exists());
@@ -496,7 +533,11 @@ mod tests {
         let other = Car::new();
         let store = other.store();
         fs::remove_dir_all(other.base()).expect("removed");
-        assert_eq!(store.save(&State::default()), Err(Problem::Storage));
+        assert_eq!(
+            store.change(&|state| state.auto = false),
+            Err(Problem::Storage)
+        );
+        assert!(!store.state().auto, "it holds until the program ends");
         assert_eq!(store.room(), 0);
         fs::write(other.base(), b"a file where the folder should be").expect("written");
         assert_eq!(store.incoming().err(), Some(Problem::Storage));

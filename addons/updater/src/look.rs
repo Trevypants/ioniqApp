@@ -12,15 +12,21 @@ use crate::web::{Stop, Trouble, Web};
 
 /// Once a day, also when the day's drive starts a little earlier.
 const PAUSE_SECONDS: u64 = 20 * 3600;
+/// After a look that found no network, for example. The phone waits for the hotspot after each.
+const RETRY_SECONDS: u64 = 3 * 3600;
+/// How many times to try to bring the hotspot back.
+const TRIES: u8 = 6;
 
 /// Has it been long enough? `now` is in seconds since 1970.
 #[must_use]
 pub fn is_time(now: u64, state: &State) -> bool {
-    let waited = |looked: u64| {
-        now.checked_sub(looked)
-            .is_none_or(|ago| ago >= PAUSE_SECONDS)
+    // A clock that was set back must not stop it for long
+    let waited = |since: Option<u64>, pause: u64| {
+        since
+            .and_then(|since| now.checked_sub(since))
+            .is_none_or(|ago| ago >= pause)
     };
-    state.auto && state.looked.is_none_or(waited)
+    state.auto && waited(state.looked, PAUSE_SECONDS) && waited(state.attempted, RETRY_SECONDS)
 }
 
 /// Finds the moment after a drive.
@@ -63,6 +69,10 @@ pub fn look(
     if saved.is_empty() {
         return Err(Trouble::NoneSaved);
     }
+    // Written down first: the program may be ended before the hotspot is back
+    if radio == Radio::Hotspot {
+        car.set_owed(TRIES);
+    }
     let joined = saved
         .iter()
         .any(|network| !stop.is_set() && car.join(network));
@@ -73,11 +83,24 @@ pub fn look(
     };
     // Either of them leaves the network
     if radio == Radio::Hotspot {
-        car.hotspot_back();
+        repay_hotspot(car);
     } else {
         car.leave();
     }
     result
+}
+
+/// Brings the hotspot back if that is still to be done. It can fail, so this is called until it worked, or was tried
+/// often enough.
+pub fn repay_hotspot(car: &dyn Car) {
+    let Some(left) = car.owed().checked_sub(1) else {
+        return;
+    };
+    car.set_owed(left);
+    car.hotspot_back();
+    if car.radio() == Radio::Hotspot {
+        car.set_owed(0);
+    }
 }
 
 fn check(
@@ -94,17 +117,19 @@ fn check(
     newer
         .filter(|one| missing(Place::Ready, one.version))
         .map_or(Ok(()), |one| fetch(web, one, store, Place::Ready, stop))?;
-    // The way back. The new version is worth having without it, so a trouble here does not count
+    // The way back. The new version is worth having without it, so a trouble here does not count.
+    // After an installation that did not end well, the one that is kept is still the last good one
+    let unfinished = store.state().unfinished;
     listed
         .iter()
         .filter(|one| Some(one.version) == installed && missing(Place::Current, one.version))
+        .filter(|one| Some(one.version.to_string()) != unfinished)
         .for_each(|one| fetch(web, one, store, Place::Current, stop).unwrap_or_default());
-    let state = State {
-        looked: Some(now),
-        tried: newer.is_some_and(|one| one.accepted),
-        ..store.state()
-    };
-    store.save(&state)?;
+    let tried = listed.first().is_some_and(|one| one.accepted);
+    store.change(&|state| {
+        state.looked = Some(now);
+        state.tried = tried;
+    })?;
     Ok(newer.map(|one| one.version))
 }
 
@@ -128,6 +153,7 @@ pub fn unless_started(car: &dyn Car, stop: &Stop, work: &mut dyn FnMut()) {
 mod tests {
     use super::*;
     use crate::testing::{FakeCar, FakeGithub, Signer, release, wait_until};
+    use std::sync::Mutex;
     use tempfile::TempDir;
 
     const NOW: u64 = 1_800_000_000;
@@ -273,6 +299,72 @@ mod tests {
         setup.github.fail_at(5, Trouble::Odd);
         assert_eq!(setup.look(), Ok(Some("aio-v1.3.0".into())));
         assert_eq!(setup.kept(Place::Current), None);
+    }
+
+    #[test]
+    fn after_a_look_that_failed_it_waits_a_little() {
+        let attempted = |ago: u64| State {
+            attempted: Some(NOW - ago),
+            ..State::default()
+        };
+        assert!(is_time(NOW, &attempted(3 * HOUR)));
+        assert!(!is_time(NOW, &attempted(2 * HOUR)));
+    }
+
+    #[test]
+    fn a_hotspot_that_does_not_come_back_is_tried_again() {
+        let mut setup = Setup::new("aio-v1.2.0", &[]);
+        setup.car.hotspot_fails = Mutex::new(2);
+        assert!(setup.look().is_ok());
+        assert_eq!(setup.car.owed(), 5);
+        repay_hotspot(&setup.car);
+        assert_eq!(setup.car.owed(), 4);
+        repay_hotspot(&setup.car);
+        assert_eq!(setup.car.owed(), 0);
+        let before = setup.car.did();
+        repay_hotspot(&setup.car);
+        assert_eq!(setup.car.did(), before, "it is there");
+    }
+
+    #[test]
+    fn a_hotspot_that_never_comes_back_is_given_up() {
+        let mut setup = Setup::new("aio-v1.2.0", &[]);
+        setup.car.hotspot_fails = Mutex::new(u8::MAX);
+        assert!(setup.look().is_ok());
+        for _ in 0..10 {
+            repay_hotspot(&setup.car);
+        }
+        let tries = setup
+            .car
+            .did()
+            .iter()
+            .filter(|what| *what == "hotspot")
+            .count();
+        assert_eq!(tries, 6);
+    }
+
+    #[test]
+    fn the_hotspot_is_owed_before_it_ends() {
+        let setup = Setup::new("aio-v1.2.0", &[]);
+        assert!(setup.look().is_ok());
+        assert_eq!(*setup.car.owed_while_joining.lock().expect("a number"), 6);
+    }
+
+    #[test]
+    fn a_part_of_a_version_is_no_way_back() {
+        let setup = Setup::new("aio-v1.3.0", &["aio-v1.3.0"]);
+        setup
+            .store()
+            .change(&|state| state.unfinished = Some("aio-v1.3.0".into()))
+            .expect("saved");
+        assert!(setup.look().is_ok());
+        assert!(setup.store().kept(Place::Current).is_none());
+        setup
+            .store()
+            .change(&|state| state.unfinished = None)
+            .expect("saved");
+        assert!(setup.look().is_ok());
+        assert!(setup.store().kept(Place::Current).is_some());
     }
 
     #[test]
