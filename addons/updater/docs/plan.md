@@ -58,7 +58,7 @@ addons/
 .github/workflows/addons.yml
 ```
 
-In the car: `/rw_data/ioniqapp/updates/` with `ready/`, `current/` (zip, `update.json`, `update.json.sig` each), `work/` and `state.json`. Uninstalling IONIQ Tools removes it.
+In the car: `/rw_data/ioniqapp/updates/` with `ready/`, `current/`, `before/` (zip, `update.json`, `update.json.sig` each), `work/` and `state.json`. Uninstalling IONIQ Tools removes it.
 
 ## The signed file
 
@@ -125,20 +125,21 @@ Produces: `trait Car { ignition() -> Option<bool>; parked() -> Option<bool>; pho
 
 Produces: `due(now, &State, ignition, phone) -> bool`; `look(car, web, store, stop, asked: bool) -> Outcome`.
 
+- [ ] It looks once after the car was switched on and off again, never when a door only wakes the screen.
 - [ ] `due`: every condition alone makes it false. A clock that jumped back does not block looking for more than one day.
-- [ ] Already on a network: no joining, no leaving. Otherwise saved networks one by one, then always `leave`, and `hotspot_back` only if it was on. Also after an error and after a stop.
-- [ ] Ignition on or a phone: stop within 2 s, hotspot first, then tidying up. "Look now" is not stopped by the ignition.
+- [ ] Already on a network: no joining, no leaving. Otherwise saved networks one by one, then `hotspot_back` if it was on, else `leave`. Also after an error and after a stop.
+- [ ] Ignition on: a download stops within 2 s. Connecting to a network cannot be stopped, it takes up to half a minute. "Look now" is not stopped by the ignition.
 - [ ] One message per version, at the next ignition on, only if it is newer than the one in the car.
 
 ### Task 7: Installing, and after the restart
 
 Produces: `begin(store, car, which: Which) -> Result<(), Refused>` with `Which::{Ready, Before}`; `run_install(dir)`; `after_start(store, car) -> Option<Result_>`.
 
-- [ ] Refused: not surely parked, nothing there, no room, one running (lock file held by the process, and `/tmp/ioniq-usb-export.lock`).
+- [ ] Refused: not surely parked, nothing there, no room, one running: any process that runs a `payload.sh`, from a stick too.
 - [ ] Everything is checked again, signature included, right before unpacking. `Before` is the only way to an older version.
 - [ ] `install` runs from a copy in `/run`, in its own session, and survives the end of `serve`. It starts `/bin/sh <dir>/payload.sh <dir>` with the output in a log.
 - [ ] `payload.sh` fails without a restart: the page shows it, and the add-on is started again.
-- [ ] After the restart: both versions right → "Installed", and the package moves to `current/`. One is wrong → its name. Nothing changed → "was interrupted, install again". Never starts an installation.
+- [ ] After the restart: both versions right → "Installed": the package moves to `current/`, and the one that was there to `before/`. Going back swaps them the other way. One is wrong → its name. Nothing changed → "was interrupted, install again". Never starts an installation.
 
 ### Task 8: The server, the page and the folder
 

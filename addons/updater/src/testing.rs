@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
+use crate::car::{Car, Installed, Radio};
+use crate::version::Version;
 use crate::web::{Stop, Trouble, Web};
 
 /// Signs as the release job does.
@@ -232,8 +234,10 @@ impl Tls {
 
 #[derive(Clone, Debug)]
 pub struct Request {
+    pub method: String,
     pub path: String,
     pub headers: Vec<String>,
+    pub body: String,
 }
 
 /// A real web server on this computer.
@@ -308,6 +312,10 @@ impl Site {
         }
     }
 
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
     pub fn url(&self, path: &str) -> String {
         let scheme = if self.authority.is_empty() {
             "http"
@@ -351,16 +359,30 @@ fn serve(
     }
     let head = String::from_utf8_lossy(&head).into_owned();
     let mut lines = head.lines().filter(|line| !line.is_empty());
-    let path = lines
+    let mut first = lines
         .next()
-        .and_then(|line| line.split(' ').nth(1))
         .unwrap_or_default()
-        .to_owned();
+        .split(' ')
+        .map(str::to_owned);
+    let (method, path) = (
+        first.next().unwrap_or_default(),
+        first.next().unwrap_or_default(),
+    );
+    let headers: Vec<String> = lines.map(str::to_lowercase).collect();
+    let length = headers
+        .iter()
+        .find_map(|line| line.strip_prefix("content-length: "));
+    let mut body = vec![0; length.map_or(0, |length| length.parse().expect("a number"))];
+    stream.read_exact(&mut body).expect("the whole body");
+    let body = String::from_utf8(body).expect("text");
     let served = answer(&path);
-    let headers = lines.map(str::to_lowercase).collect();
-    seen.lock()
-        .expect("the requests")
-        .push(Request { path, headers });
+    let request = Request {
+        method,
+        path,
+        headers,
+        body,
+    };
+    seen.lock().expect("the requests").push(request);
     let to = served.to.map_or(String::new(), |to| {
         format!("location: http://127.0.0.1:{port}{to}\r\n")
     });
@@ -381,4 +403,90 @@ fn serve(
         .write_all(&whole[last..])
         .and_then(|()| stream.flush())
         .unwrap_or_default();
+}
+
+/// A car that writes down what it is told to do.
+pub struct FakeCar {
+    pub ignition: Mutex<Option<bool>>,
+    pub parked: Option<bool>,
+    pub phone: bool,
+    pub radio: Radio,
+    pub saved: Vec<&'static str>,
+    pub in_range: &'static str,
+    pub installed: Mutex<Installed>,
+    /// Somebody stops the work while it connects.
+    pub stopped_while_joining: Option<Stop>,
+    pub did: Mutex<Vec<String>>,
+}
+
+impl FakeCar {
+    pub fn with(version: &str) -> Self {
+        Self {
+            ignition: Mutex::new(Some(false)),
+            parked: Some(true),
+            phone: false,
+            radio: Radio::Hotspot,
+            saved: vec!["Work", "Home"],
+            in_range: "Home",
+            installed: Mutex::new(Installed {
+                version: Version::parse(version),
+                ioniq_tools: "v2.8.66".into(),
+                addiocable: "car-v1.2.104-1".into(),
+            }),
+            stopped_while_joining: None,
+            did: Mutex::default(),
+        }
+    }
+
+    pub fn did(&self) -> Vec<String> {
+        self.did.lock().expect("the list").clone()
+    }
+
+    fn note(&self, what: String) {
+        self.did.lock().expect("the list").push(what);
+    }
+}
+
+impl Car for FakeCar {
+    fn ignition(&self) -> Option<bool> {
+        *self.ignition.lock().expect("the ignition")
+    }
+
+    fn parked(&self) -> Option<bool> {
+        self.parked
+    }
+
+    fn phone_connected(&self) -> bool {
+        self.phone
+    }
+
+    fn radio(&self) -> Radio {
+        self.radio
+    }
+
+    fn saved_networks(&self) -> Vec<String> {
+        self.saved.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    fn join(&self, network: &str) -> bool {
+        self.note(format!("join {network}"));
+        self.stopped_while_joining.iter().for_each(Stop::set);
+        network == self.in_range
+    }
+
+    fn leave(&self) {
+        self.note("leave".into());
+    }
+
+    fn hotspot_back(&self) {
+        self.note("hotspot".into());
+    }
+
+    fn message(&self, text: &str) {
+        self.note(format!("message {text}"));
+    }
+
+    fn installed(&self) -> Installed {
+        self.installed.lock().expect("the versions").clone()
+    }
 }

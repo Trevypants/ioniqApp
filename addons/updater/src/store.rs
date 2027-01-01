@@ -17,8 +17,10 @@ const SPARE: u64 = 100 * 1024 * 1024;
 pub enum Place {
     /// Fetched, not installed yet.
     Ready,
-    /// The one that is in the car, kept as the way back.
+    /// The one that is in the car.
     Current,
+    /// The one that was in the car before: the way back.
+    Before,
 }
 
 impl Place {
@@ -26,6 +28,7 @@ impl Place {
         match self {
             Self::Ready => "ready",
             Self::Current => "current",
+            Self::Before => "before",
         }
     }
 }
@@ -38,6 +41,8 @@ pub struct State {
     pub auto: bool,
     /// When it last looked with success, in seconds since 1970.
     pub looked: Option<u64>,
+    /// The newest version worked in the car already, says the owner.
+    pub tried: bool,
     /// The version that the driver got a message about.
     pub told: Option<String>,
     /// The version that is being installed.
@@ -49,6 +54,7 @@ impl Default for State {
         Self {
             auto: true,
             looked: None,
+            tried: false,
             told: None,
             wanted: None,
         }
@@ -162,6 +168,15 @@ impl Store {
         self.files(place).manifest(&self.key)
     }
 
+    /// How many bytes the package at `place` needs when it is unpacked.
+    ///
+    /// # Errors
+    ///
+    /// When there is none that can be read.
+    pub fn unpacked_size(&self, place: Place) -> Result<u64, Problem> {
+        package::unpacked_size(&self.files(place).zip())
+    }
+
     /// Checks the package at `place` again and unpacks it.
     ///
     /// # Errors
@@ -175,13 +190,32 @@ impl Store {
             .map(|()| self.work())
     }
 
-    /// The package that was ready is the one in the car now.
+    /// The package at `place` was installed. The one that it replaced stays: as the way back, or after going back as the
+    /// one that can be installed again.
     ///
     /// # Errors
     ///
-    /// When there was none, or it cannot be moved.
-    pub fn promote(&self) -> Result<(), Problem> {
-        replace(&self.files(Place::Ready).0, &self.files(Place::Current).0)
+    /// When there is none at `place`, or it cannot be moved.
+    pub fn installed(&self, place: Place) -> Result<(), Problem> {
+        let other = if place == Place::Before {
+            Place::Ready
+        } else {
+            Place::Before
+        };
+        let [new, current, old] = [place, Place::Current, other].map(|place| self.files(place).0);
+        if !new.is_dir() {
+            return Err(Problem::Storage);
+        }
+        // There is none when the last installation came from a stick. What is older than that is no way back
+        package::clear(&old)
+            .and_then(|()| {
+                if current.is_dir() {
+                    replace(&current, &old)
+                } else {
+                    Ok(())
+                }
+            })
+            .and_then(|()| replace(&new, &current))
     }
 
     /// Where packages are unpacked.
@@ -234,9 +268,6 @@ pub const fn room_needed(zip: u64, unpacked: u64) -> u64 {
 
 /// Puts a folder in the place of another one.
 fn replace(from: &Path, to: &Path) -> Result<(), Problem> {
-    if !from.is_dir() {
-        return Err(Problem::Storage);
-    }
     package::clear(to).and_then(|()| fs::rename(from, to).or(Err(Problem::Storage)))
 }
 
@@ -358,27 +389,44 @@ mod tests {
         assert_eq!(store.unpack(Place::Current), Err(Problem::Damaged));
     }
 
+    /// Ready, current and before. A dash where there is none.
+    fn all(store: &Store) -> [String; 3] {
+        [Place::Ready, Place::Current, Place::Before].map(|place| {
+            version(store, place).map_or("-".to_owned(), |name| name.replace("aio-v", ""))
+        })
+    }
+
     #[test]
-    fn after_an_installation_the_package_becomes_the_current_one() {
+    fn after_an_installation_the_older_package_is_the_way_back() {
         let car = Car::new();
         let store = car.store();
-        put(&store, &release("aio-v1.3.0", &car.signer));
-        assert_eq!(store.keep(Place::Ready), Ok(()));
-        assert_eq!(store.promote(), Ok(()));
-        assert_eq!(version(&store, Place::Ready), None);
+        for (place, name) in [(Place::Current, "aio-v1.3.0"), (Place::Ready, "aio-v1.4.0")] {
+            put(&store, &release(name, &car.signer));
+            assert_eq!(store.keep(place), Ok(()));
+        }
+        assert_eq!(store.installed(Place::Ready), Ok(()));
+        assert_eq!(all(&store), ["-", "1.4.0", "1.3.0"]);
         assert_eq!(
-            version(&store, Place::Current).as_deref(),
-            Some("aio-v1.3.0")
-        );
-        assert_eq!(
-            store.promote(),
+            store.installed(Place::Ready),
             Err(Problem::Storage),
-            "there is nothing more to move"
+            "there is nothing to install"
         );
-        assert_eq!(
-            version(&store, Place::Current).as_deref(),
-            Some("aio-v1.3.0")
-        );
+        assert_eq!(all(&store), ["-", "1.4.0", "1.3.0"]);
+
+        assert_eq!(store.installed(Place::Before), Ok(()));
+        assert_eq!(all(&store), ["1.4.0", "1.3.0", "-"], "after going back");
+    }
+
+    #[test]
+    fn without_the_package_of_the_older_version_there_is_no_way_back() {
+        let car = Car::new();
+        let store = car.store();
+        for (place, name) in [(Place::Before, "aio-v1.0.0"), (Place::Ready, "aio-v1.4.0")] {
+            put(&store, &release(name, &car.signer));
+            assert_eq!(store.keep(place), Ok(()));
+        }
+        assert_eq!(store.installed(Place::Ready), Ok(()));
+        assert_eq!(all(&store), ["-", "1.4.0", "-"]);
     }
 
     #[test]
@@ -387,6 +435,7 @@ mod tests {
         let state = State {
             auto: false,
             looked: Some(1_800_000_000),
+            tried: true,
             told: Some("aio-v1.3.0".into()),
             wanted: Some("aio-v1.3.0".into()),
         };

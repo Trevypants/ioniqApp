@@ -21,6 +21,10 @@ const MOST_REDIRECTS: usize = 5;
 pub enum Trouble {
     /// No network, or it broke off.
     NoNetwork,
+    /// IONIQ Tools knows no network to connect to.
+    NoneSaved,
+    /// None of the saved networks is here.
+    NoneInRange,
     /// Certificates look too old or too new, so the car's clock is probably wrong.
     Clock,
     /// GitHub wants us to wait.
