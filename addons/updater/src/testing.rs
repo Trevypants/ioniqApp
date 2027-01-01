@@ -220,6 +220,16 @@ pub enum Tls {
     NotYetValid,
 }
 
+impl Tls {
+    fn years(self) -> (i32, i32) {
+        match self {
+            Self::Good => (2020, 2090),
+            Self::Expired => (2020, 2021),
+            Self::NotYetValid => (2089, 2090),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Request {
     pub path: String,
@@ -235,15 +245,11 @@ pub struct Site {
 
 impl Site {
     pub fn plain(answer: impl Fn(&str) -> Served + Send + Sync + 'static) -> Self {
-        Self::start(Vec::new(), None, answer)
+        Self::start(Vec::new(), None, Box::new(answer))
     }
 
     pub fn secure(tls: Tls, answer: impl Fn(&str) -> Served + Send + Sync + 'static) -> Self {
-        let years = match tls {
-            Tls::Good => (2020, 2090),
-            Tls::Expired => (2020, 2021),
-            Tls::NotYetValid => (2089, 2090),
-        };
+        let years = tls.years();
         let mut params =
             rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()]).expect("a name");
         params.not_before = rcgen::date_time_ymd(years.0, 1, 1);
@@ -268,14 +274,14 @@ impl Site {
                     key.serialize_der().try_into().expect("its key"),
                 )
                 .expect("a server");
-        Self::start(certificate.to_vec(), Some(Arc::new(config)), answer)
+        Self::start(
+            certificate.to_vec(),
+            Some(Arc::new(config)),
+            Box::new(answer),
+        )
     }
 
-    fn start(
-        authority: Vec<u8>,
-        tls: Option<Arc<ServerConfig>>,
-        answer: impl Fn(&str) -> Served + Send + Sync + 'static,
-    ) -> Self {
+    fn start(authority: Vec<u8>, tls: Option<Arc<ServerConfig>>, answer: Box<Answer>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
         let port = listener.local_addr().expect("its address").port();
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -326,6 +332,8 @@ pub fn closed_port() -> String {
     format!("http://{}/", listener.local_addr().expect("its address"))
 }
 
+type Answer = dyn Fn(&str) -> Served + Send + Sync;
+
 trait Line: Read + Write {}
 
 impl<T: Read + Write> Line for T {}
@@ -360,13 +368,17 @@ fn serve(
         "HTTP/1.1 {} X\r\ncontent-length: {}\r\nconnection: close\r\n{to}\r\n",
         served.status, served.announced
     );
-    // The other side may have gone: that is part of some tests
-    stream
-        .write_all(&[head.as_bytes(), &served.body].concat())
-        .and_then(|()| stream.flush())
-        .unwrap_or_default();
+    let whole = [head.as_bytes(), &served.body].concat();
+    // The test may end as soon as the last byte is there, so nothing may follow it
+    let last = whole.len() - 1;
     if served.waits {
         // Stays open, and nothing more comes
-        std::mem::forget(stream);
+        let stream = Box::leak(stream);
+        return stream.write_all(&whole).unwrap_or_default();
     }
+    stream.write_all(&whole[..last]).unwrap_or_default();
+    stream
+        .write_all(&whole[last..])
+        .and_then(|()| stream.flush())
+        .unwrap_or_default();
 }
