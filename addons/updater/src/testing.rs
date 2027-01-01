@@ -429,8 +429,8 @@ pub struct FakeCar {
     pub hotspot_fails: Mutex<u8>,
     pub owed_while_joining: Mutex<u8>,
     pub owed: Mutex<u8>,
-    /// The hotspot ended because of us.
-    pub gone: Mutex<bool>,
+    /// What we made of the radio.
+    pub changed: Mutex<Option<Radio>>,
     pub did: Mutex<Vec<String>>,
 }
 
@@ -453,7 +453,7 @@ impl FakeCar {
             hotspot_fails: Mutex::default(),
             owed_while_joining: Mutex::default(),
             owed: Mutex::default(),
-            gone: Mutex::default(),
+            changed: Mutex::default(),
             did: Mutex::default(),
         }
     }
@@ -484,8 +484,10 @@ impl Car for FakeCar {
     }
 
     fn radio(&self) -> Radio {
-        let gone = *self.gone.lock().expect("the hotspot");
-        if gone { Radio::Off } else { self.radio }
+        self.changed
+            .lock()
+            .expect("the radio")
+            .unwrap_or(self.radio)
     }
 
     fn saved_networks(&self) -> Vec<String> {
@@ -494,10 +496,12 @@ impl Car for FakeCar {
 
     fn join(&self, network: &str) -> bool {
         self.note(format!("join {network}"));
-        *self.gone.lock().expect("the hotspot") = true;
+        let joined = network == self.in_range;
+        let radio = if joined { Radio::Network } else { Radio::Off };
+        *self.changed.lock().expect("the radio") = Some(radio);
         *self.owed_while_joining.lock().expect("a number") = self.owed();
         self.stopped_while_joining.iter().for_each(Stop::set);
-        network == self.in_range
+        joined
     }
 
     fn leave(&self) {
@@ -507,7 +511,7 @@ impl Car for FakeCar {
     fn hotspot_back(&self) {
         self.note("hotspot".into());
         let mut fails = self.hotspot_fails.lock().expect("a number");
-        *self.gone.lock().expect("the hotspot") = *fails > 0;
+        *self.changed.lock().expect("the radio") = (*fails > 0).then_some(Radio::Off);
         *fails = fails.saturating_sub(1);
     }
 

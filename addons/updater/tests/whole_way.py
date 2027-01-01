@@ -35,6 +35,7 @@ echo "installing from $1"
 sleep 1
 cp -f "$1"/addon/* /rw_data/ioniqapp/addons/updater/
 echo "ADDIO_VERSION=car-v2   # new" > /rw_data/om/iap2/iap2_bridge.sh
+echo 1 > "$1/collect"
 echo done
 """
 

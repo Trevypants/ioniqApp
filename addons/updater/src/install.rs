@@ -15,6 +15,8 @@ use crate::version::Version;
 const COPY: &str = "updater-install";
 /// Left next to the unpacked package by an installer that gave up. The versions alone do not always show that.
 const FAILED: &str = "failed";
+/// Left there by addioCable's installer, the last one, after everything else. Its file with the version comes first.
+const DONE: &str = "collect";
 
 /// Why an installation did not start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,8 +47,8 @@ impl From<Problem> for Refused {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum How {
     Complete,
-    /// IONIQ Tools and the add-ons are new, addioCable is not.
-    WithoutAddioCable,
+    /// IONIQ Tools and the add-ons are new, addioCable is not, or not all of it.
+    Partly,
     /// It was interrupted, or the installer refused this car.
     NotInstalled,
 }
@@ -183,23 +185,32 @@ fn remember(store: &Store, wanted: Option<Version>) {
 /// Compares what is in the car with what was wanted. Tells it once, and puts the packages in order.
 pub fn how_it_ended(car: &dyn Car, store: &Store) -> Option<Ended> {
     let wanted = store.state().wanted?;
-    remember(store, None);
-    let (place, manifest) = [Place::Ready, Place::Before]
+    let package = [Place::Ready, Place::Before]
         .into_iter()
         .filter_map(|place| store.kept(place).map(|manifest| (place, manifest)))
-        .find(|(_, manifest)| manifest.version.to_string() == wanted)?;
+        .find(|(_, manifest)| manifest.version.to_string() == wanted);
+    let Some((place, manifest)) = package else {
+        remember(store, None);
+        return None;
+    };
     let installed = car.installed();
-    let first = !store.work().join(FAILED).exists()
+    let left = |name: &str| store.work().join(name).exists();
+    let first = !left(FAILED)
         && installed.version == Some(manifest.version)
         && installed.ioniq_tools == manifest.ioniq_tools;
-    let how = match (first, installed.addiocable == manifest.addiocable) {
+    let second = left(DONE) && installed.addiocable == manifest.addiocable;
+    let how = match (first, second) {
         (true, true) => How::Complete,
-        (true, false) => How::WithoutAddioCable,
+        (true, false) => How::Partly,
         (false, _) => How::NotInstalled,
     };
     let unfinished = (how != How::Complete).then_some(wanted);
+    // Both at once: the power can go off between two
     store
-        .change(&|state| state.unfinished.clone_from(&unfinished))
+        .change(&|state| {
+            state.wanted = None;
+            state.unfinished.clone_from(&unfinished);
+        })
         .unwrap_or_default();
     if how == How::Complete {
         // If that fails there is no way back, and the new version works all the same
@@ -458,6 +469,12 @@ mod tests {
             ioniq_tools: tools.into(),
             addiocable: addiocable.into(),
         };
+        fs::create_dir_all(setup.store.work()).expect("made");
+        fs::write(setup.store.work().join("collect"), "1\n").expect("written");
+        ended(setup)
+    }
+
+    fn ended(setup: &Setup) -> Option<Ended> {
         setup
             .store
             .change(&|state| state.wanted = Some("aio-v1.3.0".into()))
@@ -472,12 +489,7 @@ mod tests {
         let wanted = Version::parse("aio-v1.3.0").expect("a version");
         for (version, tools, addiocable, how) in [
             ("aio-v1.3.0", "v2.8.66", "car-v1.2.104-1", How::Complete),
-            (
-                "aio-v1.3.0",
-                "v2.8.66",
-                "car-v1.2.100-1",
-                How::WithoutAddioCable,
-            ),
+            ("aio-v1.3.0", "v2.8.66", "car-v1.2.100-1", How::Partly),
             ("aio-v1.3.0", "v2.8.60", "car-v1.2.104-1", How::NotInstalled),
             ("aio-v1.2.0", "v2.8.66", "car-v1.2.104-1", How::NotInstalled),
         ] {
@@ -505,6 +517,15 @@ mod tests {
         let ended = after(&setup, "aio-v1.3.0", "v2.8.66", "car-v1.2.104-1").expect("an end");
         assert_eq!(ended.how, How::NotInstalled);
         assert!(!setup.store.work().exists());
+    }
+
+    #[test]
+    fn new_versions_without_the_last_mark_are_a_part() {
+        let setup = Setup::new();
+        setup.publish(Place::Ready, "aio-v1.3.0");
+        *setup.car.installed.lock().expect("the versions") =
+            FakeCar::with("aio-v1.3.0").installed();
+        assert_eq!(ended(&setup).expect("an end").how, How::Partly);
     }
 
     #[test]

@@ -93,9 +93,19 @@ pub fn look(
 /// Brings the hotspot back if that is still to be done. It can fail, so this is called until it worked, or was tried
 /// often enough.
 pub fn repay_hotspot(car: &dyn Car) {
-    let Some(left) = car.owed().checked_sub(1) else {
+    let owed = car.owed();
+    let Some(left) = owed.checked_sub(1) else {
         return;
     };
+    match car.radio() {
+        // The local server does not answer. That is no try
+        Radio::Unknown => return,
+        // It is back, and starting it again would end it for a while
+        Radio::Hotspot => return car.set_owed(0),
+        // Before the first try this is our network. Later it is one that the driver chose
+        Radio::Network if owed < TRIES => return car.set_owed(0),
+        Radio::Network | Radio::Off => {}
+    }
     car.set_owed(left);
     car.hotspot_back();
     if car.radio() == Radio::Hotspot {
@@ -113,13 +123,15 @@ fn check(
     let listed = list(web, stop)?;
     let installed = car.installed().version;
     let missing = |place, version| store.kept(place).is_none_or(|kept| kept.version != version);
-    let newer = listed.first().filter(|one| Some(one.version) > installed);
+    let unfinished = store.state().unfinished;
+    let newer = listed
+        .first()
+        .filter(|one| Some(one.version) > installed || Some(one.version.to_string()) == unfinished);
     newer
         .filter(|one| missing(Place::Ready, one.version))
         .map_or(Ok(()), |one| fetch(web, one, store, Place::Ready, stop))?;
     // The way back. The new version is worth having without it, so a trouble here does not count.
     // After an installation that did not end well, the one that is kept is still the last good one
-    let unfinished = store.state().unfinished;
     listed
         .iter()
         .filter(|one| Some(one.version) == installed && missing(Place::Current, one.version))
@@ -341,6 +353,42 @@ mod tests {
             .filter(|what| *what == "hotspot")
             .count();
         assert_eq!(tries, 6);
+    }
+
+    #[test]
+    fn a_hotspot_or_network_that_is_there_is_left_alone() {
+        for (radio, owed, left) in [
+            (Radio::Hotspot, 6, 0),
+            (Radio::Network, 5, 0),
+            (Radio::Unknown, 5, 5),
+        ] {
+            let mut setup = Setup::new("aio-v1.2.0", &[]);
+            setup.car.radio = radio;
+            setup.car.set_owed(owed);
+            repay_hotspot(&setup.car);
+            assert_eq!(setup.car.owed(), left, "{radio:?}");
+            assert_eq!(setup.car.did(), Vec::<String>::new(), "{radio:?}");
+        }
+    }
+
+    #[test]
+    fn our_own_network_gives_way_to_the_hotspot() {
+        let mut setup = Setup::new("aio-v1.2.0", &[]);
+        setup.car.radio = Radio::Network;
+        setup.car.set_owed(6);
+        repay_hotspot(&setup.car);
+        assert_eq!(setup.car.did(), ["hotspot"]);
+    }
+
+    #[test]
+    fn a_damaged_package_of_an_unfinished_version_is_fetched_again() {
+        let setup = Setup::new("aio-v1.3.0", &["aio-v1.3.0"]);
+        setup
+            .store()
+            .change(&|state| state.unfinished = Some("aio-v1.3.0".into()))
+            .expect("saved");
+        assert_eq!(setup.look(), Ok(Some("aio-v1.3.0".into())));
+        assert!(setup.store().kept(Place::Ready).is_some());
     }
 
     #[test]

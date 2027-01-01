@@ -30,7 +30,12 @@ struct Now {
     good: bool,
     stop: Stop,
     drive: Drive,
+    /// How many times the car gave no answer while the result of an installation waits for one.
+    silent: u8,
 }
+
+/// After about two minutes the result is only shown on the page.
+const SILENT: u8 = 24;
 
 pub struct App {
     car: Arc<dyn Car>,
@@ -57,6 +62,7 @@ impl App {
             good: true,
             stop: Stop::default(),
             drive: Drive::default(),
+            silent: 0,
         });
         Self {
             car,
@@ -201,9 +207,7 @@ impl App {
             self.follow_installation(ignition);
             return;
         }
-        if self.now().doing == Doing::Idle {
-            repay_hotspot(&*self.car);
-        }
+        self.repay_hotspot();
         if ignition == Some(true) {
             self.tell();
         }
@@ -216,6 +220,25 @@ impl App {
         }
     }
 
+    fn repay_hotspot(&self) {
+        if self.car.owed() == 0 {
+            return;
+        }
+        // It takes up to a minute, and nobody may look meanwhile
+        let idle = {
+            let mut now = self.now();
+            let idle = now.doing == Doing::Idle;
+            if idle {
+                now.doing = Doing::Looking;
+            }
+            idle
+        };
+        if idle {
+            repay_hotspot(&*self.car);
+            self.now().doing = Doing::Idle;
+        }
+    }
+
     /// The installation may have been started by this program before the restart, or by the one that it replaced.
     fn follow_installation(&self, ignition: Option<bool>) {
         // A tap holds this until its installer runs
@@ -225,9 +248,11 @@ impl App {
             return;
         }
         // Until the car answers that, it cannot show a message either, and the driver would never hear how it ended
-        if ignition.is_none() {
+        if ignition.is_none() && now.silent < SILENT {
+            now.silent += 1;
             return;
         }
+        now.silent = 0;
         let ended = how_it_ended(&*self.car, &self.store);
         eprintln!("installed: {ended:?}");
         now.doing = Doing::Idle;
@@ -255,7 +280,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::car::Installed;
+    use crate::car::{Installed, Radio};
     use crate::install::Refused;
     use crate::testing::{FakeCar, NOW, Running, Setup, release};
     use std::fs;
@@ -521,6 +546,23 @@ mod tests {
     }
 
     #[test]
+    fn a_car_that_never_answers_does_not_hold_it_up_for_ever() {
+        let setup = Setup::new(&[]);
+        setup.keep(Place::Ready, &release("aio-v1.3.0", &setup.signer));
+        *setup.car.ignition.lock().expect("the ignition") = None;
+        setup
+            .store()
+            .change(&|state| state.wanted = Some("aio-v1.3.0".into()))
+            .expect("saved");
+        let app = setup.app();
+        (0..24).for_each(|_| app.tick());
+        assert_eq!(app.view()["note"], "");
+        app.tick();
+        let note = "Version 1.3.0 was not installed. You can install it again.";
+        assert_eq!(app.view()["note"], note);
+    }
+
+    #[test]
     fn a_full_disk_does_not_repeat_the_message() {
         let setup = Setup::new(&[]);
         setup.keep(Place::Ready, &release("aio-v1.3.0", &setup.signer));
@@ -554,6 +596,7 @@ mod tests {
     #[test]
     fn a_hotspot_that_an_earlier_run_left_off_comes_back() {
         let app = Setup::new(&[]).app();
+        *app.car.changed.lock().expect("the radio") = Some(Radio::Off);
         app.car.set_owed(3);
         app.tick();
         app.tick();
@@ -580,6 +623,9 @@ mod tests {
         assert_eq!(app.view()["doing"], "installing");
         assert!(app.folder.path().exists());
         fs::remove_dir_all(process).expect("removed");
+        let work = app.store.work();
+        fs::create_dir_all(&work).expect("made");
+        fs::write(work.join("collect"), "1\n").expect("written");
         app.tick();
         assert_eq!(app.view()["doing"], "idle");
         assert_eq!(note(&app), "Version 1.2.0 is installed.");

@@ -61,10 +61,8 @@ pub fn ended(ended: Ended) -> String {
     let version = ended.version.short();
     match ended.how {
         How::Complete => format!("Version {version} is installed."),
-        How::WithoutAddioCable => {
-            format!(
-                "Version {version} is only partly installed: addioCable is still the older one. Install it again."
-            )
+        How::Partly => {
+            format!("Version {version} is only partly installed. Install it again.")
         }
         How::NotInstalled => {
             format!("Version {version} was not installed. You can install it again.")
@@ -135,8 +133,8 @@ mod tests {
                 "Version 1.3.0 was not installed. You can install it again.",
             ),
             (
-                How::WithoutAddioCable,
-                "Version 1.3.0 is only partly installed: addioCable is still the older one. Install it again.",
+                How::Partly,
+                "Version 1.3.0 is only partly installed. Install it again.",
             ),
         ] {
             assert_eq!(
