@@ -58,6 +58,8 @@ struct Goal<T> {
     want: T,
     tapped: Duration,
     sent: Option<Duration>,
+    /// The car may still be busy with an earlier command, so what it says now is not the last word.
+    busy: bool,
 }
 
 impl<T: PartialEq + Copy> Goal<T> {
@@ -66,6 +68,7 @@ impl<T: PartialEq + Copy> Goal<T> {
             want,
             tapped,
             sent: None,
+            busy: false,
         }
     }
 
@@ -123,7 +126,10 @@ impl Comfort {
                 let goal = &mut self.seat_goals[place];
                 *goal = self.seats[place].map(|seat| {
                     let from = goal.map_or(seat.level, |goal| goal.want);
-                    Goal::new(seat.step(from, warmer), now)
+                    Goal {
+                        busy: goal.is_some_and(|goal| goal.busy || goal.sent.is_some()),
+                        ..Goal::new(seat.step(from, warmer), now)
+                    }
                 });
             }
             // The command switches over, so a second one would undo the first
@@ -141,7 +147,7 @@ impl Comfort {
         for (place, (seat, goal)) in self.seats.iter().zip(&mut self.seat_goals).enumerate() {
             *goal = seat.and_then(|seat| {
                 let mut goal = (*goal)?;
-                if goal.due(TOGETHER, now) && goal.want != seat.level {
+                if goal.due(TOGETHER, now) && (goal.busy || goal.want != seat.level) {
                     let number = seat.number(goal.want);
                     let value = if place == 0 {
                         number << 4 | 0x0F
@@ -308,6 +314,20 @@ mod tests {
         comfort.tap(COOLER, at(100));
         assert_eq!(comfort.due(at(400)), []);
         assert_eq!(comfort.line(), " driver=0/3/3 passenger=0/3/3 wheel=0");
+    }
+
+    #[test]
+    fn a_tap_back_counts_also_before_the_car_has_answered() {
+        let mut comfort = comfort();
+        comfort.tap(WARMER, at(0));
+        assert_eq!(comfort.due(at(300)).len(), 1);
+        comfort.tap(WARMER, at(400));
+        comfort.tap(COOLER, at(450));
+        comfort.tap(COOLER, at(500));
+        assert_eq!(
+            hex(&comfort.due(at(800))),
+            ["120 04A208FFFFFFFF2FFFFFFF 04A208FFFFFFFFFFFFFFFF"]
+        );
     }
 
     #[test]

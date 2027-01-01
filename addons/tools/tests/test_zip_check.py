@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import runpy
 import sys
 import zipfile
@@ -43,6 +44,8 @@ def good() -> dict[str, bytes]:
     files[f"{UPDATER}release.json"] = b'{"version": "aio-v1.3.0"}'
     files |= {f"{COMFORT}{name}": b"y" for name in zip_check.COMFORT_FILES}
     files[zip_check.CARD] = b"Loader { source: 'addons/comfort/Comfort.qml' }"
+    version = re.search("^IONIQ_TOOLS_VERSION=(.*)$", zip_check.BUNDLE.read_text(), re.MULTILINE)
+    files[zip_check.TOOLS_VERSION] = f"{version[1]}\n".encode()
     return signed(files)
 
 
@@ -179,3 +182,10 @@ def test_the_seats_are_there_and_the_card_loads_them(tmp_path):
         f"{COMFORT}comfort is missing",
         "ioniqapp/ui/IoniqSplitPanel.qml does not load the seats",
     ]
+
+
+def test_the_version_that_the_updater_will_look_for(tmp_path):
+    files = good()
+    wanted = files[zip_check.TOOLS_VERSION].decode().strip()
+    files[zip_check.TOOLS_VERSION] = f"{wanted}-dirty\n".encode()
+    assert problems(tmp_path, signed(files)) == [f"ioniqapp/bin/version.txt says {wanted}-dirty and not {wanted}"]

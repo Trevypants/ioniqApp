@@ -16,17 +16,12 @@ const FRESH: Duration = Duration::from_secs(3);
 
 /// The car's system (Smack) also looks at a label, next to the owner and the rights. This one means "for everybody", as
 /// on the files of the card itself. Elsewhere there are no such labels, and this does nothing.
-fn share(path: &Path) {
+pub fn share(path: &Path) {
     let path = CString::new(path.as_os_str().as_bytes()).unwrap_or_default();
-    // SAFETY: both texts end with a zero, and the value is one byte long
+    let (name, label) = (c"security.SMACK64", c"*");
+    // SAFETY: the texts end with a zero, and the value is as long as it says
     unsafe {
-        libc::setxattr(
-            path.as_ptr(),
-            c"security.SMACK64".as_ptr(),
-            c"*".as_ptr().cast(),
-            1,
-            0,
-        );
+        libc::setxattr(path.as_ptr(), name.as_ptr(), label.as_ptr().cast(), 1, 0);
     }
 }
 

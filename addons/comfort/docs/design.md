@@ -32,15 +32,17 @@ Android Auto. Its bottom row gets controls for both front seats and the steering
 - **The program** listens to the car's own messages about the seats (`0x496`, `0x475`) and the wheel (`0x418`). That
   connection cannot send.
 - **Commands** go through addioCable's `iap2vs call-pair`, which refuses everything but its list of known climate commands,
-  and always lets go of a button that it pressed. They are the ones that the car's own climate screen uses: `0x4A2` with
+  and lets go of a button that it pressed. If that call fails, letting go is sent once more. They are the ones that the car's own climate screen uses: `0x4A2` with
   the level for a seat, `0x4CA` for the wheel.
+- **The name of the sender matters.** The car looks at the file name of the program that talks to it, and ignores one that is
+  not on its list without saying so. So our program runs a copy of `iap2vs` with the name `TestCrypto`, as IONIQ Tools does.
 - **The wheel's command is a switch-over,** not "on" or "off". It is sent once per tap, only when the car has said whether
   the wheel is on, and is not repeated.
 - **Quick taps** count together: the last level is sent once.
 - **The card and the program** exchange small files in `/tmp`, as the original card does. A web request from the card would
   crash the car's navigation.
-- **Our change to the card** is a patch in this folder. The zip build applies it to the original file and stops if it does
-  not fit exactly.
+- **Our change to the card** is a patch in this folder. The zip build applies it to the built files of IONIQ Tools, and
+  stops if it does not fit exactly. Before the build it would change their version.
 
 ## Rules
 

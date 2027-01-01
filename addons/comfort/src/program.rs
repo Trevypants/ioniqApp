@@ -1,6 +1,8 @@
 //! Runs as long as the car's screen does.
 
+use std::fs;
 use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::thread::sleep;
@@ -8,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::comfort::{Comfort, Press};
 use crate::ear::Ear;
-use crate::folder::Folder;
+use crate::folder::{Folder, share};
 
 const TICK: Duration = Duration::from_millis(100);
 /// The card takes an older line for a program that has stopped.
@@ -21,6 +23,9 @@ const ASK: [u64; 3] = [5, 30, 120];
 pub struct Layout {
     pub folder: PathBuf,
     /// The program of addioCable that gives the climate commands to the car.
+    pub original: PathBuf,
+    /// Where our copy of it goes, and its name. The car silently ignores a program whose file name is not on its list.
+    /// IONIQ Tools heats the seats at the start under this name too.
     pub sender: PathBuf,
     /// When to ask, as seconds after the start.
     pub ask: Vec<u64>,
@@ -33,29 +38,47 @@ impl Layout {
     pub fn car() -> Self {
         Self {
             folder: "/tmp/ioniq_comfort".into(),
-            sender: "/rw_data/om/iap2/iap2vs".into(),
+            original: "/rw_data/om/iap2/iap2vs".into(),
+            sender: "/run/ioniq_comfort/TestCrypto".into(),
             ask: ASK.to_vec(),
             end: None,
         }
     }
 
-    fn call(&self, words: &[String]) {
+    fn copy_sender(&self) {
+        let result = fs::create_dir_all(self.sender.with_file_name(""))
+            .and_then(|()| fs::copy(&self.original, &self.sender))
+            .and(fs::set_permissions(
+                &self.sender,
+                fs::Permissions::from_mode(0o755),
+            ));
+        share(&self.sender);
+        println!("a copy of the sender: {result:?}");
+    }
+
+    /// Whether it went well.
+    fn call(&self, words: &[String]) -> bool {
         let result = Command::new(&self.sender)
             .args(words)
             .stdin(Stdio::null())
-            .status()
-            .map_or_else(|error| error.to_string(), |status| status.to_string());
-        println!("{}: {result}", words.join(" "));
+            .status();
+        println!("{}: {result:?}", words.join(" "));
+        result.is_ok_and(|status| status.success())
     }
 
     fn send(&self, press: &Press) {
         let hex = |bytes: [u8; 11]| bytes.map(|byte| format!("{byte:02X}")).concat();
-        self.call(&[
+        let sent = self.call(&[
             "call-pair".into(),
             press.held.to_string(),
             hex(press.down),
             hex(press.up),
         ]);
+        if !sent {
+            // The button may have gone down all the same, and must not stay there
+            let up = press.up.map(|byte| byte.to_string());
+            self.call(&[&["call".to_owned()][..], &up].concat());
+        }
     }
 }
 
@@ -69,6 +92,7 @@ pub fn serve(layout: &Layout) -> io::Result<()> {
 }
 
 fn run(layout: &Layout, ear: &Ear, folder: &Folder) {
+    layout.copy_sender();
     let start = Instant::now();
     let mut comfort = Comfort::default();
     let mut ask = layout
@@ -110,18 +134,17 @@ mod tests {
     use crate::comfort::{CLIMATE, DRIVER, PASSENGER, WHEEL};
     use crate::testing::{Network, wait_until};
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     use std::thread;
 
     /// A stand-in for addioCable's program that writes down how it was called.
     fn layout(place: &Path, seconds: u64) -> Layout {
-        let sender = place.join("iap2vs");
-        fs::write(&sender, "#!/bin/sh\necho \"$*\" >> \"$0.calls\"\n").expect("written");
-        fs::set_permissions(&sender, fs::Permissions::from_mode(0o755)).expect("allowed");
+        let original = place.join("iap2vs");
+        fs::write(&original, "#!/bin/sh\necho \"$*\" >> \"$0.calls\"\n").expect("written");
         Layout {
             folder: place.join("shared"),
-            sender,
+            original,
+            sender: place.join("run/TestCrypto"),
             ask: vec![0, 1],
             end: Some(Duration::from_secs(seconds)),
         }
@@ -131,7 +154,7 @@ mod tests {
     fn a_tap_becomes_a_command_and_the_answer_is_shown() {
         let place = tempfile::tempdir().expect("a folder");
         let layout = layout(place.path(), 4);
-        let calls = place.path().join("iap2vs.calls");
+        let calls = place.path().join("run/TestCrypto.calls");
         let read = |path: &Path| fs::read_to_string(path).unwrap_or_default();
         let line = layout.folder.join("line");
         let network = Network::new();
@@ -162,16 +185,39 @@ mod tests {
     fn a_sender_that_is_not_there_does_not_stop_it() {
         let place = tempfile::tempdir().expect("a folder");
         let mut layout = layout(place.path(), 0);
-        layout.sender = place.path().join("nothing");
-        layout.call(&["ask-initial".into()]);
+        layout.original = place.path().join("nothing");
+        assert!(!layout.call(&["ask-initial".into()]));
         assert!(serve(&layout).is_ok());
+    }
+
+    #[test]
+    fn a_press_that_failed_is_let_go() {
+        let place = tempfile::tempdir().expect("a folder");
+        let layout = layout(place.path(), 0);
+        let script = "#!/bin/sh\necho \"$*\" >> \"$0.calls\"\n[ \"$1\" = call ]\n";
+        fs::write(&layout.original, script).expect("written");
+        layout.copy_sender();
+        layout.send(&Press {
+            held: 120,
+            down: [1; 11],
+            up: [255; 11],
+        });
+        let calls = fs::read_to_string(place.path().join("run/TestCrypto.calls")).expect("calls");
+        let (down, up) = ("01".repeat(11), "FF".repeat(11));
+        let bytes = ["255"; 11].join(" ");
+        assert_eq!(calls, format!("call-pair 120 {down} {up}\ncall {bytes}\n"));
+    }
+
+    #[test]
+    fn in_the_car_the_sender_has_a_name_that_the_car_listens_to() {
+        assert!(Layout::car().sender.ends_with("TestCrypto"));
     }
 
     #[test]
     fn a_folder_that_cannot_be_made_is_an_error() {
         let place = tempfile::tempdir().expect("a folder");
         let mut layout = layout(place.path(), 0);
-        layout.folder = layout.sender.join("below a file");
+        layout.folder = layout.original.join("below a file");
         assert!(serve(&layout).is_err());
     }
 

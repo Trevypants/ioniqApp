@@ -18,10 +18,21 @@ Item {
     property color warm: "#F08A3C"
     property color cool: card && card.day ? "#1C86BE" : "#45B4E8"
 
+    // Heating and cooling. The card has its other words in these languages, but not these two
+    property var words: ({
+        "da": ["Varme", "Køl"], "de": ["Warm", "Kühl"], "es": ["Calor", "Frío"], "fr": ["Chaud", "Froid"],
+        "it": ["Caldo", "Freddo"], "pl": ["Ciepło", "Chłód"], "sk": ["Teplo", "Chlad"], "sv": ["Värme", "Kyla"],
+        "tr": ["Sıcak", "Soğuk"]
+    })
+    function word(which) { return (words[card.appLang] || ["Heat", "Cool"])[which]; }
+
     // One tap. True when it was for this row
     function tap(x, y) {
         if (y < 524)
             return false;
+        // There is some empty card below the row
+        if (y > 612)
+            return true;
         var what = "";
         if (x >= 40 && x < 252)
             what = seats.driver ? "driver" + side(x - 40) : "";
@@ -42,14 +53,14 @@ Item {
     function side(x) { return x < 106 ? "-cooler" : "-warmer"; }
 
     function take(line) {
-        var words = line.replace(/\s+$/, "").split(" "), found = {}, on = null;
+        var parts = line.replace(/\s+$/, "").split(" "), found = {}, on = null;
         // The same number again: the program has not written since
-        if (words[0] !== alive) {
-            alive = words[0];
+        if (parts[0] !== alive) {
+            alive = parts[0];
             heard = Date.now();
         }
-        for (var i = 1; i < words.length; i++) {
-            var word = words[i].split("="), numbers = word[1].split("/");
+        for (var i = 1; i < parts.length; i++) {
+            var word = parts[i].split("="), numbers = word[1].split("/");
             if (word[0] === "wheel")
                 on = word[1] === "1";
             else
@@ -57,7 +68,7 @@ Item {
         }
         seats = found;
         wheel = on;
-        showing = words.length > 1 && Date.now() - heard < 4000;
+        showing = parts.length > 1 && Date.now() - heard < 4000;
     }
 
     function look() {
@@ -101,8 +112,8 @@ Item {
                 objectName: "says"
                 anchors.right: parent.right; anchors.rightMargin: 14; y: 8
                 font.family: row.card.fontR; font.pixelSize: 21; color: box.tint
-                text: box.level > 0 ? row.card.tr("Heat") + " " + box.level
-                    : box.level < 0 ? row.card.tr("Cool") + " " + -box.level : row.card.tr("Off")
+                text: box.level > 0 ? row.word(0) + " " + box.level
+                    : box.level < 0 ? row.word(1) + " " + -box.level : row.card.tr("Off")
             }
             // Three places to each side of the middle. A place that the seat does not have stays empty
             Repeater {

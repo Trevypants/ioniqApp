@@ -119,6 +119,7 @@ shell_tests() {
 
 shift
 parts=$*
+[ -n "$parts" ] || { echo "which parts?" >&2; exit 2; }
 for part in $parts; do
     (set -eu; "${part%:*}" "${part#*:}") > "$LOGS/$part.log" 2>&1 &
     echo "$!" > "$LOGS/$part.pid"

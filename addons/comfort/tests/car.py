@@ -2,6 +2,7 @@
 
 Usage: car.py <program>        in a container, with NET_ADMIN
 
+The car listens only to programs with certain file names, so the stand-in for the car does too.
 The stand-in for addioCable's program gives each command to the stand-in for the car, which does what it is told and
 says so on a real, but virtual, network. The test of the card (tst_card.qml) writes to /tmp/car what else happens there.
 """
@@ -25,6 +26,8 @@ INSTALLED = Path("/rw_data/ioniqapp")
 SENDER = Path("/rw_data/om/iap2/iap2vs")
 CAR = Path("/tmp/car")
 CARD = Path("/a/b/c/d/Card.qml")
+# Two of the names in the list of the car's own daemon
+LISTENS_TO = ("CANService", "TestCrypto")
 SEATS = {"driver": 0x496, "passenger": 0x475}
 
 
@@ -45,7 +48,10 @@ class Car:
         else:
             setattr(self, what, rest[0] == "on")
 
-    def told(self, words: list[str]) -> None:
+    def told(self, who: str, words: list[str]) -> None:
+        # Like the real one, it does not say that it ignores somebody
+        if who not in LISTENS_TO:
+            return
         if words[0] != "call-pair" or not self.obeys:
             return
         down = bytes.fromhex(words[2])
@@ -55,6 +61,12 @@ class Car:
         for name, number in (("driver", down[7] >> 4), ("passenger", down[7] & 15)):
             if number != 15:
                 self.seats[name] = self.seats[name] & 7 | number << 3
+
+    def shows(self) -> None:
+        """What it really does, for the test to read."""
+        states = [self.seats[name] >> 3 for name in SEATS]
+        (CAR / "now.new").write_text(f"{states[0]} {states[1]} {int(self.wheel)}", encoding="utf-8")
+        (CAR / "now.new").rename(CAR / "now")
 
     def says(self) -> None:
         if self.speaks:
@@ -91,7 +103,7 @@ def prepare() -> None:
     shutil.copy(INSTALLED / "ui/IoniqSplitPanel.qml", CARD)
     shutil.copytree(ADDON / "package", INSTALLED / "addons/comfort")
     SENDER.parent.mkdir(parents=True)
-    SENDER.write_text('#!/bin/sh\necho "$*" > "/tmp/car/$$.new" && mv "/tmp/car/$$.new" "/tmp/car/$$.told"\n', encoding="utf-8")
+    SENDER.write_text('#!/bin/sh\necho "${0##*/} $*" > "/tmp/car/$$.new" && mv "/tmp/car/$$.new" "/tmp/car/$$.told"\n', encoding="utf-8")
     SENDER.chmod(0o755)
     CAR.mkdir()
 
@@ -108,10 +120,12 @@ def main(program: str) -> int:
                 file.unlink()
                 car.happens(file.stem)
             for file in sorted(CAR.glob("*.told")):
-                calls.append(file.read_text(encoding="utf-8").split())
+                who, *words = file.read_text(encoding="utf-8").split()
+                calls.append(words)
                 file.unlink()
-                car.told(calls[-1])
+                car.told(who, words)
             car.says()
+            car.shows()
             time.sleep(0.05)
         running.terminate()
     # Every press was let go, and nothing else was ever sent

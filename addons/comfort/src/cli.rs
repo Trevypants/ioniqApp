@@ -35,6 +35,7 @@ mod tests {
         let place = tempfile::tempdir().expect("a folder");
         let mut layout = Layout::car();
         layout.folder = place.path().join("shared");
+        layout.sender = place.path().join("run/TestCrypto");
         layout.end = Some(Duration::ZERO);
         assert!(run(&["serve".into()], &layout).is_ok());
         assert!(layout.folder.exists());

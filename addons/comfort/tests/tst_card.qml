@@ -30,6 +30,17 @@ Item {
         function says(name) { return find("says", part(name)).text; }
         function shown(name) { return part(name) !== null && part(name).visible; }
         function becomes(name, text) { tryVerify(function() { return says(name) === text; }, 6000, name + " " + text); }
+        // What the car itself does, in its own numbers: both seats and the wheel
+        property string now: ""
+        function does(what) {
+            tryVerify(function() {
+                var file = new XMLHttpRequest();
+                file.onreadystatechange = function() { if (file.readyState === XMLHttpRequest.DONE) now = file.responseText; };
+                file.open("GET", "file:///tmp/car/now");
+                file.send();
+                return now === what;
+            }, 6000, "the car does " + what);
+        }
         // As the car gives a tap to the card: from its upper left corner
         function tap(x) { card.item.omTap(x, 45 + 570); }
         function places(name) {
@@ -70,6 +81,7 @@ Item {
             becomes("passenger", "Cool 1");
             tap(310);
             tryVerify(function() { return part("wheel").on; });
+            does("8 3 1");
             wait(3500);
             compare([says("driver"), says("passenger"), part("wheel").on], ["Heat 3", "Cool 1", true]);
             for (var i = 0; i < 4; i++)
@@ -79,7 +91,9 @@ Item {
             tryVerify(function() { return !part("wheel").on; });
             // Between the parts there is nothing, also not one of the tiles
             tap(257);
+            card.item.omTap(200, 45 + 620);
             compare("" + card.item.tl, tiles);
+            does("3 3 0");
         }
 
         function test_3_the_other_tiles_still_change() {
@@ -118,6 +132,7 @@ Item {
         function test_7_by_day_and_in_another_language() {
             card.item.appLang = "de";
             becomes("passenger", "Aus");
+            compare(says("driver"), "Warm 2");
             card.item.omDay = false;
             verify(shown("driver"));
             card.item.omDay = true;

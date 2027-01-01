@@ -28,6 +28,8 @@ UPDATER_FILES = ("addon.conf", "Updates.qml", "icon.png", "run.sh", "updater", "
 COMFORT = f"{ADDONS}comfort/"
 COMFORT_FILES = ("addon.conf", "Comfort.qml", "run.sh", "comfort")
 CARD = "ioniqapp/ui/IoniqSplitPanel.qml"
+TOOLS_VERSION = "ioniqapp/bin/version.txt"
+BUNDLE = Path(__file__).parents[1] / "bundle.env"
 PUBLIC_KEY = Path(__file__).parents[1] / "updater/keys/release.pub"
 
 
@@ -80,6 +82,14 @@ def wrong_comfort(files: dict[str, bytes]) -> list[str]:
     return found
 
 
+def wrong_version(files: dict[str, bytes]) -> list[str]:
+    """After an installation the updater compares this file with the version that it wanted."""
+    lines = BUNDLE.read_text(encoding="utf-8").splitlines()
+    wanted = next(line.partition("=")[2] for line in lines if line.startswith("IONIQ_TOOLS_VERSION="))
+    found = files.get(TOOLS_VERSION, b"nothing").decode().strip()
+    return [] if found == wanted else [f"{TOOLS_VERSION} says {found} and not {wanted}"]
+
+
 def problems(made: Path, program: Path, version: str) -> list[str]:
     with zipfile.ZipFile(made) as archive:
         files = {name: archive.read(name) for name in archive.namelist()}
@@ -98,6 +108,7 @@ def problems(made: Path, program: Path, version: str) -> list[str]:
         found.append(f"{tiles} add-ons with a tile: IONIQ Tools shows {MOST_TILES} at most")
     found += wrong_updater(files, version)
     found += wrong_comfort(files)
+    found += wrong_version(files)
     return found
 
 

@@ -166,12 +166,13 @@ jobs:
           OUT=build/iap2-bridge/out/cpaac-sock ./scripts/build-socketonly-shim.sh
           PUBLIC_RELEASE=1 CPINC=build/iap2-bridge/out/cpaac-sock/cpaac.inc ./build/iap2-bridge/make_bundle.sh
 
-      # It stops here when their card has changed so much that our change does not fit any more.
-      - name: Put our seats into the card of IONIQ Tools
-        run: git -C ioniqtools apply --verbose "$PWD/ours/addons/comfort/card.patch"
-
       - name: Build IONIQ Tools
         run: make -C ioniqtools release
+
+      # It stops here when their card has changed so much that our change does not fit any more. After their build, because
+      # that takes its version from git, and a changed file would change the version too. make-aio.sh makes the checksums.
+      - name: Put our seats into the card of IONIQ Tools
+        run: patch -p1 --fuzz=0 --no-backup-if-mismatch -d ioniqtools/build/release/ioniqapp < ours/addons/comfort/card.patch
 
       # In the image of the add-ons' own checks, so that the zip gets the program that they looked at.
       - name: Build our add-ons
