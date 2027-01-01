@@ -49,14 +49,16 @@ impl Ear {
                         libc::CAN_RAW_FILTER,
                         filters.as_ptr().cast(),
                         size_of_val(&filters),
-                    )).and(Ok(ear))
+                    ))
+                    .and(Ok(ear))
                 })
                 .and_then(|ear| {
                     checked(libc::bind(
                         ear.0.as_raw_fd(),
                         (&raw const address).cast(),
                         size_of_val(&address),
-                    )).and(Ok(ear))
+                    ))
+                    .and(Ok(ear))
                 })
         }
     }
